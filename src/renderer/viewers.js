@@ -327,6 +327,7 @@ const viewers = {
     return picture(ctx, new Blob([await new Response(stream).arrayBuffer()], { type: 'image/svg+xml' }));
   },
   tiff: async (ctx) => {
+    if (ctx.info.size > MAX_PARSE) return picture(ctx, await ctx.read('convert'));
     const { default: UTIF } = await import('utif');
     const data = await ctx.bytes();
     const [first] = UTIF.decode(data);
@@ -345,6 +346,14 @@ const viewers = {
     pixels(ctx, rgba, width, height);
   },
   psd: async (ctx) => {
+    // Büyük dosyalar belleğe alınmadan ana süreçte okunur.
+    try {
+      const result = await ctx.read('psd');
+      return result.jpeg ? await picture(ctx, result.jpeg) : pixels(ctx, result.data, result.width, result.height);
+    } catch (error) {
+      if (ctx.info.size > MAX_PARSE) throw error;
+      console.warn(error.message);
+    }
     const agPsd = await import('ag-psd');
     const readPsd = agPsd.readPsd || agPsd.default.readPsd;
     const psd = readPsd(await ctx.bytes(), { skipLayerImageData: true, skipThumbnail: true });

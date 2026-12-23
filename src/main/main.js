@@ -7,6 +7,7 @@ const readline = require('readline');
 const { spawn } = require('child_process');
 const { Readable } = require('stream');
 const files = require('./files');
+const { readPsdPreview } = require('./psd');
 const { windowBounds, isRunnable, extensionOf, webAddress, urlFileAddress, browserIdentity, appModeBrowser } = require('./core');
 
 // Windows'un pencere açılış canlandırması önizlemeyi geciktirir.
@@ -417,6 +418,7 @@ const readers = {
   convert: files.convertImage,
   doc: files.legacyDoc,
   msg: files.outlookMessage,
+  psd: (file) => readPsdPreview(file),
   codec: files.videoCodec,
   converted: async (file, item) => {
     const target = path.join(TEMP, `${item.id}.mp4`);
