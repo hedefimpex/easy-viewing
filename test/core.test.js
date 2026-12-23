@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
-const { windowBounds, isRunnable, largestJpeg } = require('../src/main/core');
+const { windowBounds, isRunnable, largestJpeg, urlFileAddress, webAddress } = require('../src/main/core');
 const files = require('../src/main/files');
 
 const area = { x: 0, y: 0, width: 1920, height: 1040 };
@@ -44,4 +44,11 @@ test('dosya türü, metin algılama ve RTF', async () => {
   assert.ok(looksLikeText(Buffer.from('merhaba\nğüş')));
   assert.ok(!looksLikeText(Buffer.from([1, 0, 2])));
   assert.strictEqual(rtfToText("{\\rtf1{\\fonttbl{\\f0 A;}}Bir\\par iki \\'fd}"), 'Bir\niki ı');
+});
+
+test('web kısayolu adresi yalnızca http(s) olabilir', () => {
+  assert.strictEqual(urlFileAddress('[InternetShortcut]\r\nURL=https://example.com/a?b=1\r\n'), 'https://example.com/a?b=1');
+  assert.strictEqual(urlFileAddress('[InternetShortcut]\nURL=file:///C:/x.exe\nIconFile=http://example.com/i.ico'), null);
+  assert.strictEqual(webAddress('C:\\chrome.exe --app=https://example.com/'), 'https://example.com/');
+  assert.strictEqual(webAddress('C:\\Windows\\notepad.exe'), null);
 });

@@ -74,4 +74,20 @@ function parseJpeg(buf, start) {
   return null;
 }
 
-module.exports = { windowBounds, isRunnable, extensionOf, largestJpeg };
+/** İnternet kısayolunun (.url) ya da .lnk hedefinin web adresi; yalnızca http(s). */
+function webAddress(text) {
+  const found = /https?:\/\/[^\s"'<>\0]+/i.exec(text || '');
+  if (!found) return null;
+  try {
+    return new URL(found[0]).href;
+  } catch {
+    return null;
+  }
+}
+
+function urlFileAddress(content) {
+  const line = /^\s*URL\s*=\s*(.+?)\s*$/im.exec(content);
+  return line && /^https?:\/\//i.test(line[1]) ? webAddress(line[1]) : null;
+}
+
+module.exports = { webAddress, urlFileAddress, windowBounds, isRunnable, extensionOf, largestJpeg };

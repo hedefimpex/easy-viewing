@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, protocol, screen, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, WebContentsView, dialog, ipcMain, nativeImage, protocol, screen, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -7,7 +7,7 @@ const readline = require('readline');
 const { spawn } = require('child_process');
 const { Readable } = require('stream');
 const files = require('./files');
-const { windowBounds, isRunnable, extensionOf } = require('./core');
+const { windowBounds, isRunnable, extensionOf, webAddress, urlFileAddress } = require('./core');
 
 // Windows'un pencere açılış canlandırması önizlemeyi geciktirir.
 app.commandLine.appendSwitch('wm-window-animations-disabled');
@@ -32,15 +32,20 @@ const MIME = {
   opus: 'audio/ogg', flac: 'audio/flac',
 };
 
-let win = null;
+const HEADER = 40; // başlık çubuğu yüksekliği (style.css)
+
+// Her pencerenin kendi durumu var. `active` Boşluk ile açılıp kapanan penceredir;
+// pinlenen pencere `active` olmaktan çıkar ve yerine yenisi hazırlanır.
+const windows = new Set(); // { win, current, pinned, confirmRun, userResizing, web }
+let active = null;
 let tray = null;
 let helper = null;
-let current = null; // { id, path, converted?, abort }
-const TEMP = path.join(os.tmpdir(), `easy-viewing-${process.pid}`);
 let nextId = 1;
-let confirmRun = false;
-let userResizing = false;
 const drawn = new Map(); // id -> hız ölçümü geri çağrısı
+const TEMP = path.join(os.tmpdir(), `easy-viewing-${process.pid}`);
+
+const stateById = (id) => [...windows].find((state) => state.current?.id === id);
+const stateBySender = (sender) => [...windows].find((state) => state.win.webContents === sender);
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 function loadSettings() {
@@ -123,11 +128,12 @@ async function handle(request) {
   const parts = url.pathname.split('/').slice(1).map(decodeURIComponent);
   try {
     if (url.host === 'app') {
+      const current = stateById(Number(parts[1]))?.current;
       if (['file', 'transcode', 'converted'].includes(parts[0])) {
         log(`istek: ${parts[0]} ${request.headers.get('range') || ''}`);
       }
       if (parts[0] === 'file' || parts[0] === 'transcode') {
-        if (!current || Number(parts[1]) !== current.id) return new Response(null, { status: 404 });
+        if (!current) return new Response(null, { status: 404 });
         if (parts[0] === 'transcode') return transcode(current.path, parts[2] === 'audio', request);
         // file/<id>/<ad>: ad, glTF/OBJ'nin yanındaki dokuları da çözebilsin diye klasöre görelidir.
         const relative = parts.slice(2).join('/');
@@ -135,8 +141,7 @@ async function handle(request) {
         return target ? sendFile(target, request) : new Response(null, { status: 403 });
       }
       if (parts[0] === 'converted') {
-        return current?.converted && Number(parts[1]) === current.id
-          ? sendFile(current.converted, request) : new Response(null, { status: 404 });
+        return current?.converted ? sendFile(current.converted, request) : new Response(null, { status: 404 });
       }
       const asset = inside(DIST, parts.join('/'));
       if (asset) return sendFile(asset, request);
@@ -148,115 +153,210 @@ async function handle(request) {
   }
 }
 
-/* ---------- pencere ---------- */
+/* ---------- pencereler ---------- */
+
+function handleKeys(state, contents) {
+  // Tuşlar burada yakalanır; odak bir iframe'de, videoda ya da web sayfasında olsa da çalışır.
+  contents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.control || input.alt || input.meta) return;
+    if (input.code === 'KeyO') {
+      event.preventDefault();
+      if (!input.isAutoRepeat) openInDefault(state);
+    } else if (!state.pinned && (input.code === 'Space' || input.key === 'Escape')) {
+      // Pinli pencere bu tuşlarla kapanmaz; Boşluk videoyu oynatıp duraklatır.
+      event.preventDefault();
+      if (!input.isAutoRepeat) hide(true);
+    }
+  });
+}
 
 function createWindow() {
-  win = new BrowserWindow({
+  const win = new BrowserWindow({
     show: false, frame: false, resizable: true, fullscreenable: true, skipTaskbar: false,
     minWidth: 360, minHeight: 240, backgroundColor: '#1e1f22', icon: path.join(ROOT, 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, spellcheck: false, backgroundThrottling: false },
   });
+  const state = { win, current: null, pinned: false, confirmRun: false, userResizing: false, web: null };
+  windows.add(state);
   win.loadURL('ev://app/index.html');
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
+  handleKeys(state, win.webContents);
 
-  // Tuşlar burada yakalanır; odak bir iframe'de ya da videoda olsa da çalışır.
-  win.webContents.on('before-input-event', (event, input) => {
-    if (input.type !== 'keyDown' || input.control || input.alt || input.meta) return;
-    if (input.code === 'Space' || input.key === 'Escape') {
-      event.preventDefault();
-      if (!input.isAutoRepeat) hide(true);
-    } else if (input.code === 'KeyO') {
-      event.preventDefault();
-      if (!input.isAutoRepeat) openInDefault();
-    }
-  });
-
-  // Başka yere tıklandıysa odak orada kalır.
   win.on('focus', () => log('pencere odaklandı'));
   // Windows açılış sırasında odağı bir an alıp geri verebiliyor; yalnızca kalıcı kayıp kapatır.
   win.on('blur', () => {
     log('pencere odağı kaybetti');
-    const id = current?.id;
+    const id = state.current?.id;
     setTimeout(() => {
-      if (!process.env.EV_KEEP_OPEN && current?.id === id && !win.isFocused()) hide();
+      if (state === active && !process.env.EV_KEEP_OPEN && state.current?.id === id && !win.isFocused()) hide();
     }, 200);
   });
   win.webContents.on('console-message', (event) => {
     if (event.level === 'warning' || event.level === 'error') log(`arayüz ${event.level}: ${event.message.slice(0, 300)}`);
   });
   win.webContents.on('render-process-gone', (_event, details) => log(`arayüz süreci kapandı: ${details.reason}`));
-  win.on('will-resize', () => { userResizing = true; });
+  win.on('resize', () => placeWeb(state));
+  win.on('will-resize', () => { state.userResizing = true; });
   win.on('resized', () => {
-    if (userResizing && !win.isMaximized() && !win.isFullScreen()) {
+    if (state.userResizing && !win.isMaximized() && !win.isFullScreen()) {
       const { width, height } = win.getBounds();
       saveSettings({ size: { width, height } });
     }
-    userResizing = false;
+    state.userResizing = false;
   });
   win.on('close', (event) => {
-    if (!app.isQuitting) { event.preventDefault(); hide(); }
+    if (!app.isQuitting && state === active) { event.preventDefault(); hide(); }
   });
+  win.on('closed', () => { release(state); windows.delete(state); });
+  return state;
 }
 
 const currentArea = () => screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
 
-function preview(file, fromExplorer = false) {
-  if (!win) return;
+/** Yeni önizleme pinli pencerenin tam üstüne binmesin diye kaydırılır. */
+function clearOfPinned(bounds) {
+  const taken = () => [...windows].some((state) => {
+    if (!state.pinned) return false;
+    const other = state.win.getBounds();
+    return Math.abs(other.x - bounds.x) < 24 && Math.abs(other.y - bounds.y) < 24;
+  });
+  for (let i = 0; i < 10 && taken(); i++) { bounds.x += 36; bounds.y += 36; }
+  return bounds;
+}
+
+/* ---------- web kısayolları ---------- */
+
+function webShortcut(file) {
+  try {
+    if (extensionOf(file) === 'url') return urlFileAddress(fs.readFileSync(file, 'utf8'));
+    if (extensionOf(file) === 'lnk' && process.platform === 'win32') {
+      const { target, args } = shell.readShortcutLink(file);
+      return webAddress(`${target} ${args || ''}`);
+    }
+  } catch { /* okunamayan kısayol sıradan dosya gibi gösterilir */ }
+  return null;
+}
+
+function placeWeb(state) {
+  if (!state.web) return;
+  const [width, height] = state.win.getContentSize();
+  state.web.setBounds({ x: 0, y: HEADER, width, height: Math.max(0, height - HEADER) });
+}
+
+/** Web sayfası ayrı, yalıtılmış bir oturumda açılır: uygulamaya ve dosyalara erişemez. */
+function showWeb(state, address) {
+  const view = new WebContentsView({ webPreferences: { partition: 'web', sandbox: true, contextIsolation: true } });
+  state.web = view;
+  view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  view.webContents.on('will-navigate', (event, url) => { if (!/^https?:/i.test(url)) event.preventDefault(); });
+  view.webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
+    if (!isMainFrame || code === -3 || state.web !== view) return; // -3: yönlendirme
+    closeWeb(state);
+    state.win.webContents.send('error', `Sayfa açılamadı: ${description}. Tarayıcıda denemek için O tuşuna basın.`);
+  });
+  handleKeys(state, view.webContents);
+  state.win.contentView.addChildView(view);
+  placeWeb(state);
+  view.webContents.loadURL(address).catch((error) => log(`web: ${error.code || error.message}`));
+}
+
+function closeWeb(state) {
+  if (!state.web) return;
+  const view = state.web;
+  state.web = null;
+  if (!state.win.isDestroyed()) state.win.contentView.removeChildView(view);
+  view.webContents.close();
+}
+
+/* ---------- önizleme ---------- */
+
+function preview(file, fromExplorer = false, state = active) {
+  if (!state) return;
+  const { win } = state;
   let stat;
   try { stat = fs.statSync(file); } catch { return; }
-  release();
-  current = { id: nextId++, path: file, fromExplorer, abort: new AbortController() };
-  confirmRun = false;
-  if (win.isFullScreen()) win.setFullScreen(false);
-  if (win.isMaximized()) win.unmaximize();
-  win.setBounds(windowBounds(currentArea(), loadSettings().size));
+  release(state);
+  const web = stat.isDirectory() ? null : webShortcut(file);
+  state.current = { id: nextId++, path: file, fromExplorer, web, abort: new AbortController() };
+  state.confirmRun = false;
+  if (!state.pinned) {
+    if (win.isFullScreen()) win.setFullScreen(false);
+    if (win.isMaximized()) win.unmaximize();
+    win.setBounds(clearOfPinned(windowBounds(currentArea(), loadSettings().size)));
+  }
   shownAt = Date.now();
   log(`önizleme: ${extensionOf(file) || 'klasör'} ${stat.size} bayt`);
   win.webContents.send('show', {
-    id: current.id, name: path.basename(file), ext: extensionOf(file), isFolder: stat.isDirectory(),
-    size: stat.size, modified: stat.mtimeMs,
+    id: state.current.id, name: path.basename(file), ext: extensionOf(file), isFolder: stat.isDirectory(),
+    size: stat.size, modified: stat.mtimeMs, web,
   });
+  win.setAlwaysOnTop(true); // pinli pencerelerin de üstünde açılır
   win.show();
+  win.moveTop();
   win.focus();
+  if (web) showWeb(state, web);
   log('pencere gösterildi');
-  if (helper) {
+  if (helper && !state.pinned) {
     const handleBuffer = win.getNativeWindowHandle();
     const hwnd = handleBuffer.length === 8 ? handleBuffer.readBigUInt64LE() : BigInt(handleBuffer.readUInt32LE());
     helper.stdin.write(`OPEN ${hwnd}\n`);
   }
 }
 
-/** Süren dönüştürmeyi durdurur ve geçici kopyayı siler. */
-function release() {
-  current?.abort.abort();
-  if (current?.converted) fs.rm(current.converted, { force: true }, () => {});
+/** Süren dönüştürmeyi durdurur, geçici kopyayı ve web sayfasını kapatır. */
+function release(state) {
+  state.current?.abort.abort();
+  if (state.current?.converted) fs.rm(state.current.converted, { force: true }, () => {});
+  closeWeb(state);
 }
 
 /** `restoreFocus`: kullanıcı kapattıysa odağı Gezgin'deki dosya listesine geri ver. */
 function hide(restoreFocus = false) {
-  if (!win || !win.isVisible()) return;
+  const state = active;
+  if (!state || !state.win.isVisible()) return;
   log(restoreFocus ? 'kullanıcı kapattı' : 'kapatıldı (odak kaybı ya da başka programda açma)');
   shownAt = 0;
   helper?.stdin.write('CLOSED\n');
-  if (restoreFocus && current?.fromExplorer) helper?.stdin.write('RESTORE\n');
-  release();
-  current = null;
-  win.webContents.send('show', null); // video ve sesi durdurur
-  win.hide();
+  if (restoreFocus && state.current?.fromExplorer) helper?.stdin.write('RESTORE\n');
+  release(state);
+  state.current = null;
+  state.win.webContents.send('show', null); // video ve sesi durdurur
+  state.win.hide();
 }
 
-async function openInDefault() {
-  if (!current) return;
-  if (isRunnable(current.path) && !confirmRun) {
-    confirmRun = true;
-    win.webContents.send('confirm-run');
+/** Pinleme: pencere her şeyin üstünde kalır. Pini kaldırmak pencereyi kapatır. */
+function togglePin(state) {
+  if (!state.current) return;
+  if (state.pinned) {
+    state.win.destroy();
     return;
   }
-  const file = current.path;
-  const error = await shell.openPath(file);
-  if (error) win.webContents.send('error', `Açılamadı: ${error}`);
-  else hide();
+  state.pinned = true;
+  state.win.setAlwaysOnTop(true, 'screen-saver');
+  state.win.webContents.send('pinned');
+  log('pinlendi');
+  if (state === active) {
+    helper?.stdin.write('CLOSED\n');
+    // Gezgin'e dönülür; sıradaki dosya hemen Boşluk ile önizlenebilir.
+    if (state.current.fromExplorer) helper?.stdin.write('RESTORE\n');
+    active = createWindow();
+  }
+}
+
+async function openInDefault(state) {
+  if (!state?.current) return;
+  const { path: file, web } = state.current;
+  if (!web && isRunnable(file) && !state.confirmRun) {
+    state.confirmRun = true;
+    state.win.webContents.send('confirm-run');
+    return;
+  }
+  let error = '';
+  if (web) await shell.openExternal(web).catch((e) => { error = e.message; });
+  else error = await shell.openPath(file);
+  if (error) state.win.webContents.send('error', `Açılamadı: ${error}`);
+  else if (state === active) hide();
 }
 
 /* ---------- renderer istekleri ---------- */
@@ -270,8 +370,7 @@ const readers = {
   doc: files.legacyDoc,
   msg: files.outlookMessage,
   codec: files.videoCodec,
-  converted: async (file) => {
-    const item = current;
+  converted: async (file, item) => {
     const target = path.join(TEMP, `${item.id}.mp4`);
     fs.mkdirSync(TEMP, { recursive: true });
     await files.convertMedia(file, target, item.abort.signal);
@@ -290,15 +389,28 @@ const readers = {
   },
 };
 
-ipcMain.handle('read', (_event, kind, id) => {
-  if (!current || current.id !== id || !Object.hasOwn(readers, kind)) throw new Error('Geçersiz istek');
-  return readers[kind](current.path);
+const own = (event, id) => {
+  const state = stateBySender(event.sender);
+  return state?.current && state.current.id === id ? state : null;
+};
+ipcMain.handle('read', (event, kind, id) => {
+  const state = own(event, id);
+  if (!state || !Object.hasOwn(readers, kind)) throw new Error('Geçersiz istek');
+  return readers[kind](state.current.path, state.current);
 });
-ipcMain.on('fit', (_event, id, size) => {
-  if (!current || current.id !== id || loadSettings().size || win.isMaximized()) return;
-  win.setBounds(windowBounds(currentArea(), null, size));
+ipcMain.on('fit', (event, id, size) => {
+  const state = own(event, id);
+  if (!state || state.pinned || loadSettings().size || state.win.isMaximized()) return;
+  state.win.setBounds(clearOfPinned(windowBounds(currentArea(), null, size)));
 });
-ipcMain.on('close', () => hide(true));
+ipcMain.on('close', (event) => {
+  const state = stateBySender(event.sender);
+  if (state === active) hide(true);
+  else state?.win.destroy();
+});
+ipcMain.on('pin', (event) => { const state = stateBySender(event.sender); if (state) togglePin(state); });
+ipcMain.on('open', (event) => openInDefault(stateBySender(event.sender)));
+ipcMain.on('drop', (event, file) => preview(file, false, stateBySender(event.sender)));
 ipcMain.on('drawn', (_event, id) => {
   log('içerik çizildi');
   drawn.get(id)?.();
@@ -319,7 +431,7 @@ async function benchmark(dir) {
       const ok = await done;
       const took = ok ? Math.round(Number(process.hrtime.bigint() - started) / 1e6) : 'zaman-asimi';
       // Sinyal yetmez: içeriğin gerçekten yüklendiği de denetlenir.
-      const state = await win.webContents.executeJavaScript(`(() => {
+      const state = await active.win.webContents.executeJavaScript(`(() => {
         const q = (s) => document.querySelector('#view ' + s);
         const notice = document.getElementById('notice');
         const content = q('img') ? 'resim ' + q('img').naturalWidth
@@ -329,7 +441,7 @@ async function benchmark(dir) {
         return content + (notice.hidden ? '' : ' UYARI: ' + notice.textContent);
       })()`);
       await new Promise((resolve) => setTimeout(resolve, 600));
-      const line = `BENCH ${round} ${name} ${took} acik=${win.isVisible()} | ${state}`;
+      const line = `BENCH ${round} ${name} ${took} acik=${active.win.isVisible()} | ${state}`;
       console.log(line);
       if (process.env.EV_BENCH_OUT) fs.appendFileSync(process.env.EV_BENCH_OUT, `${line}\n`);
       hide();
@@ -353,12 +465,12 @@ function startHelper() {
     if (line.startsWith('PREVIEW ')) {
       const file = Buffer.from(line.slice(8), 'base64').toString('utf8');
       // Açık olan dosya için ikinci Boşluk her durumda kapatır.
-      if (win.isVisible() && current?.path === file) hide(true);
+      if (active.win.isVisible() && active.current?.path === file) hide(true);
       else preview(file, true);
     } else if (line.startsWith('KEY ')) {
       log(`tuş (yardımcı): ${line.slice(4)}`);
       if (line === 'KEY close') hide(true);
-      else if (line === 'KEY open') openInDefault();
+      else if (line === 'KEY open') openInDefault(active);
     }
   });
   let errors = '';
@@ -402,7 +514,7 @@ if (!app.requestSingleInstanceLock()) {
     const file = fileArgument(argv, cwd);
     if (file) preview(file);
   });
-  app.on('before-quit', () => { app.isQuitting = true; helper?.stdin.end(); release(); });
+  app.on('before-quit', () => { app.isQuitting = true; helper?.stdin.end(); windows.forEach(release); });
   app.on('quit', () => fs.rmSync(TEMP, { recursive: true, force: true }));
   app.on('window-all-closed', () => {});
   app.whenReady().then(() => {
@@ -412,11 +524,15 @@ if (!app.requestSingleInstanceLock()) {
     // Önizlenen dosyalar ağa erişemez.
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'ftp://*/*'] },
       (_details, callback) => callback({ cancel: true }));
-    createWindow();
+    // Web önizlemesinde indirme ve izin istekleri reddedilir.
+    const web = session.fromPartition('web');
+    web.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    web.on('will-download', (event) => event.preventDefault());
+    active = createWindow();
     createTray();
     startHelper();
     const file = fileArgument(process.argv, process.cwd());
-    if (file) win.webContents.once('did-finish-load', () => preview(file));
-    if (process.env.EV_BENCH) win.webContents.once('did-finish-load', () => benchmark(process.env.EV_BENCH));
+    if (file) active.win.webContents.once('did-finish-load', () => preview(file));
+    if (process.env.EV_BENCH) active.win.webContents.once('did-finish-load', () => benchmark(process.env.EV_BENCH));
   });
 }

@@ -37,6 +37,12 @@ window.ev.onShow((info) => {
 window.ev.onConfirmRun(() => notice('Bu dosya açılırsa ÇALIŞTIRILIR. Devam etmek için O tuşuna bir kez daha basın.'));
 window.ev.onError(notice);
 
+window.ev.onPinned(() => {
+  $('pin').setAttribute('aria-pressed', 'true');
+  $('pin').title = 'Pini kaldır ve kapat';
+  $('close').title = 'Kapat';
+});
+$('pin').onclick = () => window.ev.pin();
 $('close').onclick = () => window.ev.close();
 $('open').onclick = () => window.ev.open();
 document.addEventListener('dragover', (e) => e.preventDefault());

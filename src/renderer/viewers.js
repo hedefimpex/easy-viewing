@@ -50,6 +50,11 @@ export function show(info, root, notice, meta) {
 
 async function render(ctx) {
   const { info } = ctx;
+  if (info.web) {
+    // Sayfanın kendisi ana süreçte bu alanın üstüne açılır.
+    ctx.page('center').append(el('span', { className: 'muted', textContent: info.web }));
+    return undefined;
+  }
   if (info.isFolder) return list(ctx, await ctx.read('folder'));
   const viewer = viewers[typeOf(info.ext)];
   if (viewer) return viewer(ctx);

@@ -12,6 +12,8 @@ macOS Quick Look benzeri, Windows 10/11 için dosya önizleyici.
 | Fare tekeri (resim, video, 3B model) | İmlecin olduğu noktaya yakınlaştırır/uzaklaştırır |
 | **Ctrl** + fare tekeri (PDF, belge, tablo, metin) | Aynı şekilde yakınlaştırır; tek başına teker sayfayı kaydırır |
 | Yakınlaştırılmış resmi sürüklemek / çift tıklamak | Gezdirir / ilk boyuta döner |
+| Başlıktaki **pin** düğmesi | Pencereyi tüm uygulamaların üstünde tutar; başka dosyalar önizlenmeye devam eder, birden fazla pencere pinlenebilir |
+| Pini kaldırmak (veya ✕) | Pinli pencereyi kapatır; pinli pencerede Boşluk ve Esc kapatmaz |
 | Kenar veya köşeden sürüklemek | Boyutlandırır; boyut sonraki açılışlarda hatırlanır |
 
 İlk açılışta boyut monitöre göre belirlenir (resim ve videoda en-boy oranı korunur).
@@ -19,11 +21,20 @@ Sorun bildirirken tepsi menüsünden **Tanılama günlüğünü göster** ile a�
 ekleyin (yalnızca bilgisayarınızda tutulur; dosya adlarını değil türlerini, boyutlarını ve süreleri içerir).
 Uygulama tepside çalışır; tepsi menüsünden Windows ile başlatma ve boyut sıfırlama yapılır.
 
+## Web kısayolları
+
+`.url` (ve hedefi web adresi olan `.lnk`) dosyalarında sayfa önizleme penceresinde açılır;
+**O** aynı adresi varsayılan tarayıcıda açar. Sayfa, uygulamanın içindeki Chromium ile ve ayrı
+bir oturumda gösterilir (tarayıcınızdaki oturum açma bilgileri kullanılmaz). Önizleme o siteye
+bağlanır.
+
 ## Kurulum
 
 GitHub'da **Actions → Windows kurulum dosyası** altında son başarılı çalışmanın
 `EasyViewing-kurulum` dosyasını indirin. Kurulum dosyası imzalı olmadığı için SmartScreen
-uyarı verir: **Ek bilgi → Yine de çalıştır**.
+uyarı verir: **Ek bilgi → Yine de çalıştır**. Uyarıyı hiç görmemek için çalıştırmadan önce dosyaya
+sağ tıklayıp **Özellikler → Engellemeyi kaldır** işaretlenebilir. Herkes için kaldırmak kod imzalama
+sertifikası ya da Microsoft Store üzerinden dağıtım gerektirir.
 
 Geliştirme: `npm ci`, `npm start`, `npm test`, `npm run dist`.
 
@@ -42,7 +53,7 @@ Listedeki her uzantının gerçek içeriğini göstermek mümkün değildir: kap
 
 ## Güvenlik
 
-Önizlenen dosyalar ağa erişemez ve HTML içindeki betikler çalıştırılmaz.
+Web kısayolları dışında önizlenen dosyalar ağa erişemez ve HTML içindeki betikler çalıştırılmaz.
 Boşluk tuşunu `src/main/helper` içindeki PowerShell/C# yardımcısı yakalar; yalnızca
 Gezgin ve masaüstünde dosya listesi odaktayken devreye girer. Bazı antivirüsler klavye
 kancası kullanan betikler için uyarı verebilir.

@@ -6,6 +6,9 @@ header { display: flex; align-items: center; gap: 10px; height: 40px; flex: none
 #meta { flex: 1; color: #9a9da3; white-space: nowrap; }
 button { -webkit-app-region: no-drag; background: #3a3d43; color: inherit; border: 0; border-radius: 5px; padding: 5px 10px; cursor: pointer; }
 button:hover { background: #4a4e55; }
+#pin { display: flex; align-items: center; padding: 4px 8px; }
+#pin[aria-pressed="true"] { background: #2563eb; color: #fff; }
+#pin[aria-pressed="true"] svg { fill: currentColor; }
 #notice { padding: 8px 14px; background: #8a5a00; flex: none; }
 main { flex: 1; min-height: 0; position: relative; }
 .page { position: absolute; inset: 0; overflow: auto; }
