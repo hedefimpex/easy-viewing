@@ -29,7 +29,8 @@ window.ev.onShow((info) => {
   $('meta').textContent = info.isFolder
     ? 'Klasör'
     : `${formatSize(info.size)} · ${new Date(info.modified).toLocaleString('tr-TR')}`;
-  dispose = show(info, $('view'), notice);
+  const base = $('meta').textContent;
+  dispose = show(info, $('view'), notice, (text) => { $('meta').textContent = `${base} · ${text}`; });
 });
 window.ev.onConfirmRun(() => notice('Bu dosya açılırsa ÇALIŞTIRILIR. Devam etmek için O tuşuna bir kez daha basın.'));
 window.ev.onError(notice);

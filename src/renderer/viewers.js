@@ -13,7 +13,7 @@ function el(tag, attrs = {}, ...children) {
 }
 
 /** Dosyayı `root` içine çizer; temizleme fonksiyonu döndürür. */
-export function show(info, root, notice) {
+export function show(info, root, notice, meta) {
   const cleanups = [];
   let dead = false;
   const page = (className) => {
@@ -24,6 +24,7 @@ export function show(info, root, notice) {
   const url = `ev://app/file/${info.id}/${encodeURIComponent(info.name)}`;
   const ctx = {
     info, url, page, notice,
+    meta: (text) => !dead && meta(text),
     onCleanup: (fn) => (dead ? fn() : cleanups.push(fn)),
     read: (kind) => window.ev.read(kind, info.id),
     fit: (width, height) => !dead && window.ev.fit(info.id, { width, height }),
@@ -126,27 +127,63 @@ async function fallback(ctx, error) {
   textPage(ctx, `.${ctx.info.ext || '?'} dosyasının içeriği önizlenemiyor. Varsayılan programda açmak için O tuşuna basın.\n\n${hex.join('\n')}`);
 }
 
+const MAX_CONVERT = 500 * 1024 * 1024; // daha büyük dosyalar yalnızca akış olarak dönüştürülür
+
 function media(ctx, tag) {
   return new Promise((resolve) => {
-    let converted = CONVERT_MEDIA.has(ctx.info.ext);
-    const transcoded = `ev://app/transcode/${ctx.info.id}/${tag}`;
-    const player = el(tag, { controls: true, autoplay: true, src: converted ? transcoded : ctx.url });
-    if (converted) ctx.notice('Dönüştürülerek oynatılıyor (ileri sarma sınırlı).');
+    let converted = false;
+    let alive = true;
+    const player = el(tag, { controls: true, autoplay: true });
+
+    // Hemen akış olarak oynatır; tam kopya hazır olunca ileri sarılabilsin diye ona geçer.
+    const convert = async (reason) => {
+      converted = true;
+      player.src = `ev://app/transcode/${ctx.info.id}/${tag}`;
+      const codec = await ctx.read('codec').catch(() => null);
+      if (!alive) return;
+      ctx.meta([codec, reason].filter(Boolean).join(', ') || 'dönüştürüldü');
+      if (ctx.info.size > MAX_CONVERT) {
+        ctx.notice('Büyük dosya dönüştürülerek oynatılıyor; ileri sarma sınırlı.');
+        return;
+      }
+      await ctx.read('converted');
+      if (!alive) return;
+      const { currentTime, paused, ended, volume, muted } = player;
+      player.src = `ev://app/converted/${ctx.info.id}`;
+      player.addEventListener('loadedmetadata', () => {
+        player.currentTime = ended ? 0 : currentTime;
+        Object.assign(player, { volume, muted });
+        if (paused && !ended) player.pause();
+      }, { once: true });
+    };
+    const start = (reason) => convert(reason).catch((error) => alive && console.warn(error.message));
+
     player.onloadedmetadata = () => {
       if (player.videoWidth) ctx.fit(player.videoWidth, player.videoHeight);
       resolve();
+      // Bazı codec'lerde hata gelmez, yalnızca ses oynar ve ekran siyah kalır.
+      if (tag === 'video' && !converted && !player.videoWidth) {
+        ctx.read('codec').then((codec) => { if (alive && codec && !converted) start('görüntü açılamadı'); }).catch(() => {});
+      }
     };
     player.onerror = () => {
-      if (converted) {
-        fallback(ctx, new Error('Bu ses/video çözülemedi')).then(resolve);
+      if (!converted) {
+        start(`hata ${player.error?.code ?? '?'}`);
         return;
       }
-      converted = true;
-      ctx.notice('Dönüştürülerek oynatılıyor (ileri sarma sınırlı).');
-      player.src = transcoded;
+      alive = false;
+      fallback(ctx, new Error('Bu ses/video çözülemedi')).then(resolve);
     };
-    ctx.onCleanup(() => { player.onerror = null; player.pause(); player.removeAttribute('src'); player.load(); });
+    ctx.onCleanup(() => {
+      alive = false;
+      player.onerror = null;
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+    });
     ctx.page('center').append(player);
+    if (CONVERT_MEDIA.has(ctx.info.ext)) start();
+    else player.src = ctx.url;
   });
 }
 

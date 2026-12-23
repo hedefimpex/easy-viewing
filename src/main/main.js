@@ -2,6 +2,7 @@
 const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, protocol, screen, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const readline = require('readline');
 const { spawn } = require('child_process');
 const { Readable } = require('stream');
@@ -30,7 +31,8 @@ const MIME = {
 let win = null;
 let tray = null;
 let helper = null;
-let current = null; // { id, path }
+let current = null; // { id, path, converted?, abort }
+const TEMP = path.join(os.tmpdir(), `easy-viewing-${process.pid}`);
 let nextId = 1;
 let confirmRun = false;
 let userResizing = false;
@@ -106,6 +108,10 @@ async function handle(request) {
         const target = relative === path.basename(current.path) ? current.path : inside(path.dirname(current.path), relative);
         return target ? sendFile(target, request) : new Response(null, { status: 403 });
       }
+      if (parts[0] === 'converted') {
+        return current?.converted && Number(parts[1]) === current.id
+          ? sendFile(current.converted, request) : new Response(null, { status: 404 });
+      }
       const asset = inside(DIST, parts.join('/'));
       if (asset) return sendFile(asset, request);
     }
@@ -159,7 +165,8 @@ function preview(file) {
   if (!win) return;
   let stat;
   try { stat = fs.statSync(file); } catch { return; }
-  current = { id: nextId++, path: file };
+  release();
+  current = { id: nextId++, path: file, abort: new AbortController() };
   confirmRun = false;
   if (win.isFullScreen()) win.setFullScreen(false);
   if (win.isMaximized()) win.unmaximize();
@@ -177,8 +184,15 @@ function preview(file) {
   }
 }
 
+/** Süren dönüştürmeyi durdurur ve geçici kopyayı siler. */
+function release() {
+  current?.abort.abort();
+  if (current?.converted) fs.rm(current.converted, { force: true }, () => {});
+}
+
 function hide() {
   if (!win || !win.isVisible()) return;
+  release();
   current = null;
   win.webContents.send('show', null); // video ve sesi durdurur
   win.hide();
@@ -207,6 +221,15 @@ const readers = {
   convert: files.convertImage,
   doc: files.legacyDoc,
   msg: files.outlookMessage,
+  codec: files.videoCodec,
+  converted: async (file) => {
+    const item = current;
+    const target = path.join(TEMP, `${item.id}.mp4`);
+    fs.mkdirSync(TEMP, { recursive: true });
+    await files.convertMedia(file, target, item.abort.signal);
+    item.converted = target;
+    return true;
+  },
   // Windows'ta Gezgin'in kullandığı küçük resim işleyicisi (yüklü programların eklentileri dahil).
   thumbnail: async (file) => {
     if (process.platform !== 'linux') {
@@ -303,7 +326,8 @@ if (!app.requestSingleInstanceLock()) {
     const file = fileArgument(argv, cwd);
     if (file) preview(file);
   });
-  app.on('before-quit', () => { app.isQuitting = true; helper?.stdin.end(); });
+  app.on('before-quit', () => { app.isQuitting = true; helper?.stdin.end(); release(); });
+  app.on('quit', () => fs.rmSync(TEMP, { recursive: true, force: true }));
   app.on('window-all-closed', () => {});
   app.whenReady().then(() => {
     protocol.handle('ev', handle);

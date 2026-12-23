@@ -84,6 +84,25 @@ function convertImage(file) {
     { encoding: 'buffer', maxBuffer: 256 * 1024 * 1024, timeout: 30000 });
 }
 
+/** Videonun codec bilgisi (ör. "hevc (Main), yuv420p"); görüntü akışı yoksa null. */
+function videoCodec(file) {
+  return new Promise((resolve) => {
+    // Çıktı verilmediği için ffmpeg hata koduyla çıkar; bilgi stderr'dedir.
+    execFile(ffmpegPath(), ['-hide_banner', '-i', file], { windowsHide: true, timeout: 10000 }, (_error, _out, stderr) => {
+      const line = String(stderr).split('\n').find((l) => /Stream #.*Video: /.test(l) && !l.includes('attached pic'));
+      const found = line && /Video: (\w+(?: \([^)/]*\))?)(?: \([^)]*\))*, (\w+)/.exec(line);
+      resolve(line ? (found ? `${found[1]}, ${found[2]}` : 'bilinmiyor') : null);
+    });
+  });
+}
+
+/** Her yerde oynayan, tam ileri sarılabilen bir MP4 kopyası üretir. */
+function convertMedia(file, target, signal) {
+  return run(ffmpegPath(), ['-v', 'error', '-y', '-i', file, '-map', '0:v:0?', '-map', '0:a:0?',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+    '-c:a', 'aac', '-movflags', '+faststart', target], { signal });
+}
+
 async function legacyDoc(file) {
   const WordExtractor = require('word-extractor');
   const doc = await new WordExtractor().extract(file);
@@ -102,4 +121,4 @@ async function outlookMessage(file) {
   };
 }
 
-module.exports = { head, folder, archive, embeddedImage, convertImage, legacyDoc, outlookMessage, ffmpegPath };
+module.exports = { head, folder, archive, embeddedImage, convertImage, legacyDoc, outlookMessage, videoCodec, convertMedia, ffmpegPath };
