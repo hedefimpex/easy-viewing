@@ -1,5 +1,7 @@
 import * as esbuild from 'esbuild';
 import { cp, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import ffmpeg from 'ffmpeg-static';
 
 await rm('dist', { recursive: true, force: true });
 await esbuild.build({
@@ -28,3 +30,6 @@ const assets = {
   'node_modules/occt-import-js/dist/occt-import-js-worker.js': 'occt-import-js-worker.js',
 };
 for (const [from, to] of Object.entries(assets)) await cp(from, `dist/${to}`, { recursive: true });
+
+execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=black:size=320x240:rate=25', '-f', 'lavfi', '-i', 'anullsrc',
+  '-t', '0.3', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', 'dist/warmup.mp4']);

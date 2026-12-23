@@ -11,6 +11,8 @@ const { windowBounds, isRunnable, extensionOf } = require('./core');
 
 // Windows'un pencere açılış canlandırması önizlemeyi geciktirir.
 app.commandLine.appendSwitch('wm-window-animations-disabled');
+// Video katmanı devreye girerken pencerenin kararmasını önler.
+app.commandLine.appendSwitch('disable-direct-composition-video-overlays');
 
 const ROOT = path.join(__dirname, '..', '..');
 const DIST = path.join(ROOT, 'dist');
@@ -138,13 +140,14 @@ function createWindow() {
     if (input.type !== 'keyDown' || input.control || input.alt || input.meta) return;
     if (input.code === 'Space' || input.key === 'Escape') {
       event.preventDefault();
-      if (!input.isAutoRepeat) hide();
+      if (!input.isAutoRepeat) hide(true);
     } else if (input.code === 'KeyO') {
       event.preventDefault();
       if (!input.isAutoRepeat) openInDefault();
     }
   });
 
+  // Başka yere tıklandıysa odak orada kalır.
   win.on('blur', () => { if (!process.env.EV_KEEP_OPEN) hide(); });
   win.on('will-resize', () => { userResizing = true; });
   win.on('resized', () => {
@@ -161,12 +164,12 @@ function createWindow() {
 
 const currentArea = () => screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
 
-function preview(file) {
+function preview(file, fromExplorer = false) {
   if (!win) return;
   let stat;
   try { stat = fs.statSync(file); } catch { return; }
   release();
-  current = { id: nextId++, path: file, abort: new AbortController() };
+  current = { id: nextId++, path: file, fromExplorer, abort: new AbortController() };
   confirmRun = false;
   if (win.isFullScreen()) win.setFullScreen(false);
   if (win.isMaximized()) win.unmaximize();
@@ -190,8 +193,10 @@ function release() {
   if (current?.converted) fs.rm(current.converted, { force: true }, () => {});
 }
 
-function hide() {
+/** `restoreFocus`: kullanıcı kapattıysa odağı Gezgin'deki dosya listesine geri ver. */
+function hide(restoreFocus = false) {
   if (!win || !win.isVisible()) return;
+  if (restoreFocus && current?.fromExplorer) helper?.stdin.write('RESTORE\n');
   release();
   current = null;
   win.webContents.send('show', null); // video ve sesi durdurur
@@ -250,7 +255,7 @@ ipcMain.on('fit', (_event, id, size) => {
   if (!current || current.id !== id || loadSettings().size || win.isMaximized()) return;
   win.setBounds(windowBounds(currentArea(), null, size));
 });
-ipcMain.on('close', hide);
+ipcMain.on('close', () => hide(true));
 ipcMain.on('drawn', (_event, id) => drawn.get(id)?.());
 
 /** `EV_BENCH=<klasör>`: her dosyanın çizilme süresini yazar ve çıkar. */
@@ -284,7 +289,7 @@ function startHelper() {
   helper = spawn(powershell, ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(dir, 'helper.ps1')],
     { windowsHide: true });
   readline.createInterface({ input: helper.stdout }).on('line', (line) => {
-    if (line.startsWith('PREVIEW ')) preview(Buffer.from(line.slice(8), 'base64').toString('utf8'));
+    if (line.startsWith('PREVIEW ')) preview(Buffer.from(line.slice(8), 'base64').toString('utf8'), true);
   });
   let errors = '';
   helper.stderr.on('data', (data) => { errors = (errors + data).slice(-2000); });

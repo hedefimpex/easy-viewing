@@ -41,6 +41,7 @@ public static class EasyViewingHelper
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
 
     [ComImport, Guid("6d5140c1-7436-11ce-8034-00aa006009fa"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -61,6 +62,8 @@ public static class EasyViewingHelper
     static HookProc proc;
     static Control ui;
     static bool swallowed;
+    static bool held; // Boşluk tuşu basılı: tekrarlar yeni basış sayılmaz
+    static IntPtr sourceWindow, sourceFocus; // önizlemenin açıldığı pencere ve dosya listesi
     static uint lastTyped;
 
     public static void Run()
@@ -95,20 +98,30 @@ public static class EasyViewingHelper
             if (line.StartsWith("FOCUS ") && long.TryParse(line.Substring(6), out handle))
             {
                 IntPtr target = new IntPtr(handle);
-                ui.BeginInvoke((MethodInvoker)delegate { Focus(target); });
+                ui.BeginInvoke((MethodInvoker)delegate { Focus(target, IntPtr.Zero); });
+            }
+            else if (line == "RESTORE")
+            {
+                // Kapatınca odak dosya listesine döner; yeniden tıklamak gerekmez.
+                ui.BeginInvoke((MethodInvoker)delegate { Focus(sourceWindow, sourceFocus); });
             }
         }
         Environment.Exit(0);
     }
 
-    static void Focus(IntPtr hwnd)
+    static void Focus(IntPtr hwnd, IntPtr control)
     {
+        if (hwnd == IntPtr.Zero) return;
         uint pid;
         uint fore = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+        uint target = GetWindowThreadProcessId(hwnd, out pid);
         uint mine = GetCurrentThreadId();
         AttachThreadInput(mine, fore, true);
+        AttachThreadInput(mine, target, true);
         BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
+        if (control != IntPtr.Zero) SetFocus(control);
+        AttachThreadInput(mine, target, false);
         AttachThreadInput(mine, fore, false);
     }
 
@@ -128,8 +141,9 @@ public static class EasyViewingHelper
     static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
     // Yalnızca dosya listesi odaktayken: yeniden adlandırma, adres çubuğu ve arama kutusu hariç.
-    static bool InFileList(out IntPtr window)
+    static bool InFileList(out IntPtr window, out IntPtr control)
     {
+        control = IntPtr.Zero;
         window = GetForegroundWindow();
         string top = ClassOf(window);
         if (top != "CabinetWClass" && top != "Progman" && top != "WorkerW") return false;
@@ -138,7 +152,8 @@ public static class EasyViewingHelper
         GUITHREADINFO info = new GUITHREADINFO();
         info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
         if (!GetGUIThreadInfo(GetWindowThreadProcessId(window, out pid), ref info)) return false;
-        string focus = ClassOf(info.hwndFocus);
+        control = info.hwndFocus;
+        string focus = ClassOf(control);
         return focus == "DirectUIHWND" || focus == "SysListView32";
     }
 
@@ -150,16 +165,26 @@ public static class EasyViewingHelper
             int message = wParam.ToInt32();
             if (key.vkCode == VK_SPACE)
             {
-                if (message == WM_KEYUP && swallowed) { swallowed = false; return new IntPtr(1); }
+                if (message == WM_KEYUP)
+                {
+                    held = false;
+                    if (swallowed) { swallowed = false; return new IntPtr(1); }
+                }
                 if (message == WM_KEYDOWN)
                 {
                     if (swallowed) return new IntPtr(1); // tuş tekrarı
+                    bool repeat = held;
+                    held = true;
                     bool modified = Down(0x10) || Down(0x11) || Down(0x12) || Down(0x5B) || Down(0x5C);
                     bool typing = key.time - lastTyped < 1000; // Gezgin'de yazarak arama
-                    IntPtr window;
-                    if (!modified && !typing && InFileList(out window))
+                    IntPtr window, control;
+                    if (!modified && !typing && InFileList(out window, out control))
                     {
+                        // Önizleme Boşluk basılıyken kapandıysa tekrarlar onu yeniden açmasın.
+                        if (repeat) return new IntPtr(1);
                         swallowed = true;
+                        sourceWindow = window;
+                        sourceFocus = control;
                         // Kanca hızlı dönmeli; COM sorgusu sonra yapılır.
                         ui.BeginInvoke((MethodInvoker)delegate { Report(window); });
                         return new IntPtr(1);

@@ -413,6 +413,15 @@ const viewers = {
 
 /** İlk önizleme beklemesin diye sık kullanılan kütüphaneler boştayken yüklenir. */
 export function warmUp() {
+  // Video çözücü ilk kullanımda pencereyi karartıyor; açılışta gizli pencerede bir kez çalıştırılır.
+  const video = el('video', { muted: true, src: 'ev://app/warmup.mp4' });
+  video.style.cssText = 'position:fixed;width:2px;height:2px;opacity:0;pointer-events:none';
+  const done = () => { video.removeAttribute('src'); video.load(); video.remove(); };
+  video.onended = done;
+  video.onerror = done;
+  document.body.append(video);
+  video.play().catch((error) => console.warn(error.message));
+
   for (const load of [() => import('pdfjs-dist'), () => import('xlsx'), () => import('docx-preview'),
     () => import('highlight.js/lib/common'), () => import('jszip'), () => import('./model.js')]) {
     requestIdleCallback(() => load().catch((error) => console.warn(error.message)));
