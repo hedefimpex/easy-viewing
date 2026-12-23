@@ -18,6 +18,9 @@ jobs:
       - name: Boşluk tuşu yardımcısını derle
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File src/main/helper/helper.ps1 -SelfTest
+      - name: Boşluk, Esc ve O tuşlarını dene
+        shell: powershell
+        run: powershell -NoProfile -STA -ExecutionPolicy Bypass -File scripts/test-helper.ps1
       - name: Önizleme sürelerini ölç
         shell: bash
         run: |

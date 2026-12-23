@@ -56,12 +56,14 @@ public static class EasyViewingHelper
         [PreserveSig] int GetWindow(out IntPtr hwnd);
     }
 
-    const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, VK_SPACE = 0x20;
+    const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x100, WM_KEYUP = 0x101;
+    const uint VK_SPACE = 0x20, VK_ESCAPE = 0x1B, VK_O = 0x4F;
 
     static IntPtr hook;
     static HookProc proc;
     static Control ui;
-    static bool swallowed;
+    static uint swallowed; // yutulan ve henüz bırakılmamış tuş
+    static IntPtr previewWindow; // önizleme açıkken onun penceresi
     static bool held; // Boşluk tuşu basılı: tekrarlar yeni basış sayılmaz
     static IntPtr sourceWindow, sourceFocus; // önizlemenin açıldığı pencere ve dosya listesi
     static uint lastTyped;
@@ -95,10 +97,14 @@ public static class EasyViewingHelper
         while ((line = Console.In.ReadLine()) != null)
         {
             long handle;
-            if (line.StartsWith("FOCUS ") && long.TryParse(line.Substring(6), out handle))
+            if (line.StartsWith("OPEN ") && long.TryParse(line.Substring(5), out handle))
             {
                 IntPtr target = new IntPtr(handle);
-                ui.BeginInvoke((MethodInvoker)delegate { Focus(target, IntPtr.Zero); });
+                ui.BeginInvoke((MethodInvoker)delegate { previewWindow = target; Focus(target, IntPtr.Zero); });
+            }
+            else if (line == "CLOSED")
+            {
+                ui.BeginInvoke((MethodInvoker)delegate { previewWindow = IntPtr.Zero; });
             }
             else if (line == "RESTORE")
             {
@@ -157,32 +163,54 @@ public static class EasyViewingHelper
         return focus == "DirectUIHWND" || focus == "SysListView32";
     }
 
+    static bool Modified() { return Down(0x10) || Down(0x11) || Down(0x12) || Down(0x5B) || Down(0x5C); }
+
+    // Önizleme açıkken tuşlar, odak önizlemede de açıldığı dosya listesinde kalmış da olsa işlenir.
+    static bool ForPreview()
+    {
+        if (previewWindow == IntPtr.Zero) return false;
+        if (GetForegroundWindow() == previewWindow) return true;
+        IntPtr window, control;
+        return InFileList(out window, out control) && window == sourceWindow;
+    }
+
     static IntPtr OnKey(int code, IntPtr wParam, IntPtr lParam)
     {
         if (code >= 0)
         {
             KBDLLHOOKSTRUCT key = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
             int message = wParam.ToInt32();
-            if (key.vkCode == VK_SPACE)
+            if (message == WM_KEYUP)
             {
-                if (message == WM_KEYUP)
+                if (key.vkCode == VK_SPACE) held = false;
+                if (key.vkCode == swallowed) { swallowed = 0; return new IntPtr(1); }
+            }
+            else if (message == WM_KEYDOWN)
+            {
+                if (key.vkCode == swallowed) return new IntPtr(1); // tuş tekrarı
+                bool repeat = false;
+                if (key.vkCode == VK_SPACE) { repeat = held; held = true; }
+
+                if ((key.vkCode == VK_SPACE || key.vkCode == VK_ESCAPE || key.vkCode == VK_O) && !Modified() && ForPreview())
                 {
-                    held = false;
-                    if (swallowed) { swallowed = false; return new IntPtr(1); }
+                    if (!repeat)
+                    {
+                        swallowed = key.vkCode;
+                        string command = key.vkCode == VK_O ? "KEY open" : "KEY close";
+                        ui.BeginInvoke((MethodInvoker)delegate { Send(command); });
+                    }
+                    return new IntPtr(1);
                 }
-                if (message == WM_KEYDOWN)
+
+                if (key.vkCode == VK_SPACE)
                 {
-                    if (swallowed) return new IntPtr(1); // tuş tekrarı
-                    bool repeat = held;
-                    held = true;
-                    bool modified = Down(0x10) || Down(0x11) || Down(0x12) || Down(0x5B) || Down(0x5C);
                     bool typing = key.time - lastTyped < 1000; // Gezgin'de yazarak arama
                     IntPtr window, control;
-                    if (!modified && !typing && InFileList(out window, out control))
+                    if (!Modified() && !typing && InFileList(out window, out control))
                     {
                         // Önizleme Boşluk basılıyken kapandıysa tekrarlar onu yeniden açmasın.
                         if (repeat) return new IntPtr(1);
-                        swallowed = true;
+                        swallowed = VK_SPACE;
                         sourceWindow = window;
                         sourceFocus = control;
                         // Kanca hızlı dönmeli; COM sorgusu sonra yapılır.
@@ -190,10 +218,10 @@ public static class EasyViewingHelper
                         return new IntPtr(1);
                     }
                 }
-            }
-            else if (message == WM_KEYDOWN && key.vkCode >= 0x30 && key.vkCode <= 0x5A)
-            {
-                lastTyped = key.time;
+                else if (key.vkCode >= 0x30 && key.vkCode <= 0x5A)
+                {
+                    lastTyped = key.time;
+                }
             }
         }
         return CallNextHookEx(hook, code, wParam, lParam);

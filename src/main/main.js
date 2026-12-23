@@ -208,7 +208,7 @@ function preview(file, fromExplorer = false) {
   if (helper) {
     const handleBuffer = win.getNativeWindowHandle();
     const hwnd = handleBuffer.length === 8 ? handleBuffer.readBigUInt64LE() : BigInt(handleBuffer.readUInt32LE());
-    helper.stdin.write(`FOCUS ${hwnd}\n`);
+    helper.stdin.write(`OPEN ${hwnd}\n`);
   }
 }
 
@@ -223,6 +223,7 @@ function hide(restoreFocus = false) {
   if (!win || !win.isVisible()) return;
   log(restoreFocus ? 'kullanıcı kapattı' : 'kapatıldı (odak kaybı ya da başka programda açma)');
   shownAt = 0;
+  helper?.stdin.write('CLOSED\n');
   if (restoreFocus && current?.fromExplorer) helper?.stdin.write('RESTORE\n');
   release();
   current = null;
@@ -320,7 +321,16 @@ function startHelper() {
   helper = spawn(powershell, ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(dir, 'helper.ps1')],
     { windowsHide: true });
   readline.createInterface({ input: helper.stdout }).on('line', (line) => {
-    if (line.startsWith('PREVIEW ')) preview(Buffer.from(line.slice(8), 'base64').toString('utf8'), true);
+    if (line.startsWith('PREVIEW ')) {
+      const file = Buffer.from(line.slice(8), 'base64').toString('utf8');
+      // Açık olan dosya için ikinci Boşluk her durumda kapatır.
+      if (win.isVisible() && current?.path === file) hide(true);
+      else preview(file, true);
+    } else if (line.startsWith('KEY ')) {
+      log(`tuş (yardımcı): ${line.slice(4)}`);
+      if (line === 'KEY close') hide(true);
+      else if (line === 'KEY open') openInDefault();
+    }
   });
   let errors = '';
   helper.stderr.on('data', (data) => { errors = (errors + data).slice(-2000); });
