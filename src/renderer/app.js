@@ -25,6 +25,8 @@ window.ev.onShow((info) => {
   notice();
   $('view').replaceChildren();
   if (!info) return;
+  window.ev.log(`arayüz isteği aldı, görünürlük: ${document.visibilityState}`);
+  requestAnimationFrame(() => window.ev.log('ilk kare çizildi'));
   $('name').textContent = info.name;
   $('meta').textContent = info.isFolder
     ? 'Klasör'

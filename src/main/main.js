@@ -11,8 +11,8 @@ const { windowBounds, isRunnable, extensionOf } = require('./core');
 
 // Windows'un pencere açılış canlandırması önizlemeyi geciktirir.
 app.commandLine.appendSwitch('wm-window-animations-disabled');
-// Video katmanı devreye girerken pencerenin kararmasını önler.
-app.commandLine.appendSwitch('disable-direct-composition-video-overlays');
+// Windows'ta yeni gösterilen pencere bir süre "örtülü" sayılıp çizilmeyebiliyor.
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 const ROOT = path.join(__dirname, '..', '..');
 const DIST = path.join(ROOT, 'dist');
@@ -47,6 +47,20 @@ function loadSettings() {
 function saveSettings(patch) {
   fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
   fs.writeFileSync(settingsFile(), JSON.stringify({ ...loadSettings(), ...patch }));
+}
+
+/* ---------- tanılama günlüğü (yalnızca bu bilgisayarda kalır) ---------- */
+
+const logFile = () => path.join(app.getPath('userData'), 'gunluk.txt');
+let shownAt = 0;
+function log(message) {
+  const since = shownAt ? ` +${Date.now() - shownAt}ms` : '';
+  fs.appendFile(logFile(), `${new Date().toISOString()}${since} ${message}\n`, () => {});
+}
+function startLog() {
+  fs.mkdirSync(app.getPath('userData'), { recursive: true });
+  try { if (fs.statSync(logFile()).size > 512 * 1024) fs.rmSync(logFile()); } catch { /* henüz yok */ }
+  log(`başladı: sürüm ${app.getVersion()}, Electron ${process.versions.electron}`);
 }
 
 /* ---------- ev:// protokolü ---------- */
@@ -148,7 +162,15 @@ function createWindow() {
   });
 
   // Başka yere tıklandıysa odak orada kalır.
-  win.on('blur', () => { if (!process.env.EV_KEEP_OPEN) hide(); });
+  win.on('focus', () => log('pencere odaklandı'));
+  win.on('blur', () => {
+    log('pencere odağı kaybetti');
+    if (!process.env.EV_KEEP_OPEN) hide();
+  });
+  win.webContents.on('console-message', (event) => {
+    if (event.level === 'warning' || event.level === 'error') log(`arayüz ${event.level}: ${event.message.slice(0, 300)}`);
+  });
+  win.webContents.on('render-process-gone', (_event, details) => log(`arayüz süreci kapandı: ${details.reason}`));
   win.on('will-resize', () => { userResizing = true; });
   win.on('resized', () => {
     if (userResizing && !win.isMaximized() && !win.isFullScreen()) {
@@ -174,12 +196,15 @@ function preview(file, fromExplorer = false) {
   if (win.isFullScreen()) win.setFullScreen(false);
   if (win.isMaximized()) win.unmaximize();
   win.setBounds(windowBounds(currentArea(), loadSettings().size));
+  shownAt = Date.now();
+  log(`önizleme: ${extensionOf(file) || 'klasör'} ${stat.size} bayt`);
   win.webContents.send('show', {
     id: current.id, name: path.basename(file), ext: extensionOf(file), isFolder: stat.isDirectory(),
     size: stat.size, modified: stat.mtimeMs,
   });
   win.show();
   win.focus();
+  log('pencere gösterildi');
   if (helper) {
     const handleBuffer = win.getNativeWindowHandle();
     const hwnd = handleBuffer.length === 8 ? handleBuffer.readBigUInt64LE() : BigInt(handleBuffer.readUInt32LE());
@@ -196,6 +221,8 @@ function release() {
 /** `restoreFocus`: kullanıcı kapattıysa odağı Gezgin'deki dosya listesine geri ver. */
 function hide(restoreFocus = false) {
   if (!win || !win.isVisible()) return;
+  log(restoreFocus ? 'kullanıcı kapattı' : 'kapatıldı (odak kaybı ya da başka programda açma)');
+  shownAt = 0;
   if (restoreFocus && current?.fromExplorer) helper?.stdin.write('RESTORE\n');
   release();
   current = null;
@@ -256,7 +283,11 @@ ipcMain.on('fit', (_event, id, size) => {
   win.setBounds(windowBounds(currentArea(), null, size));
 });
 ipcMain.on('close', () => hide(true));
-ipcMain.on('drawn', (_event, id) => drawn.get(id)?.());
+ipcMain.on('drawn', (_event, id) => {
+  log('içerik çizildi');
+  drawn.get(id)?.();
+});
+ipcMain.on('log', (_event, message) => log(String(message).slice(0, 200)));
 
 /** `EV_BENCH=<klasör>`: her dosyanın çizilme süresini yazar ve çıkar. */
 async function benchmark(dir) {
@@ -314,6 +345,7 @@ function createTray() {
       label: 'Windows ile başlat', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin,
       click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked }),
     },
+    { label: 'Tanılama günlüğünü göster', click: () => shell.showItemInFolder(logFile()) },
     { label: 'Önizleme boyutunu sıfırla', click: () => saveSettings({ size: null }) },
     { type: 'separator' },
     { label: 'Çıkış', click: () => app.quit() },
@@ -335,6 +367,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on('quit', () => fs.rmSync(TEMP, { recursive: true, force: true }));
   app.on('window-all-closed', () => {});
   app.whenReady().then(() => {
+    startLog();
+    app.on('child-process-gone', (_e, details) => log(`${details.type} süreci kapandı: ${details.reason}`));
     protocol.handle('ev', handle);
     // Önizlenen dosyalar ağa erişemez.
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'ftp://*/*'] },

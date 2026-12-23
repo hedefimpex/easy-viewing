@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('ev', {
   onError: (fn) => ipcRenderer.on('error', (_e, message) => fn(message)),
   read: (kind, id) => ipcRenderer.invoke('read', kind, id),
   fit: (id, size) => ipcRenderer.send('fit', id, size),
+  log: (message) => ipcRenderer.send('log', message),
   drawn: (id) => ipcRenderer.send('drawn', id),
   close: () => ipcRenderer.send('close'),
   open: () => ipcRenderer.send('open'),

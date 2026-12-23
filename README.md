@@ -15,6 +15,8 @@ macOS Quick Look benzeri, Windows 10/11 için dosya önizleyici.
 | Kenar veya köşeden sürüklemek | Boyutlandırır; boyut sonraki açılışlarda hatırlanır |
 
 İlk açılışta boyut monitöre göre belirlenir (resim ve videoda en-boy oranı korunur).
+Sorun bildirirken tepsi menüsünden **Tanılama günlüğünü göster** ile açılan `gunluk.txt` dosyasını
+ekleyin (yalnızca bilgisayarınızda tutulur; dosya adlarını değil türlerini, boyutlarını ve süreleri içerir).
 Uygulama tepside çalışır; tepsi menüsünden Windows ile başlatma ve boyut sıfırlama yapılır.
 
 ## Kurulum
