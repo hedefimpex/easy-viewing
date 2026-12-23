@@ -80,7 +80,7 @@ async function embeddedImage(file) {
 
 /** TIFF dışı "tarayıcının açamadığı" resimleri PNG'ye çevirir. */
 function convertImage(file) {
-  return run(ffmpegPath(), ['-v', 'error', '-i', file, '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', 'pipe:1'],
+  return run(ffmpegPath(), ['-v', 'error', '-i', file, '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', '-compression_level', '1', 'pipe:1'],
     { encoding: 'buffer', maxBuffer: 256 * 1024 * 1024, timeout: 30000 });
 }
 

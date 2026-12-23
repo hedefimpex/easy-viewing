@@ -1,4 +1,6 @@
-import { show } from './viewers.js';
+import { show, warmUp } from './viewers.js';
+
+warmUp();
 
 const $ = (id) => document.getElementById(id);
 let dispose = null;

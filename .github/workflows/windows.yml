@@ -18,6 +18,13 @@ jobs:
       - name: Boşluk tuşu yardımcısını derle
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File src/main/helper/helper.ps1 -SelfTest
+      - name: Önizleme sürelerini ölç
+        shell: bash
+        run: |
+          node scripts/bench-samples.js "$RUNNER_TEMP/bench"
+          npm run build
+          EV_BENCH="$RUNNER_TEMP/bench" EV_KEEP_OPEN=1 timeout 300 npx electron . > bench.log 2>&1 || true
+          grep BENCH bench.log || { cat bench.log; exit 1; }
       - run: npm run dist
       - uses: actions/upload-artifact@v4
         with:

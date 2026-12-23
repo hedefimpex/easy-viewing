@@ -1,5 +1,9 @@
 import { typeOf, looksLikeText, decodeText, rtfToText } from './types.js';
 
+const TEXT = new Set(('txt log ini cfg conf json jsonld xml yaml yml toml js mjs cjs jsx ts tsx css scss less py rb php go rs java kt swift c h cpp hpp cc cs m mm ' +
+  'sh zsh bat cmd ps1 psm1 sql lua r pl dart scala asm vb pas vue svelte srt ass ssa vtt sub m3u m3u8 pls reg inf plist env gitignore tex bib lock gradle').split(' '));
+// Chromium'un hiç açamadığı kaplar: beklemeden dönüştürülür.
+const CONVERT_MEDIA = new Set('avi wmv asf flv f4v mpg mpeg vob rm rmvb divx mxf dv nsv wma ac3 eac3 dts amr ape mka mpc wv tta au ra'.split(' '));
 const MAX_PARSE = 80 * 1024 * 1024; // bundan büyük belgeler ayrıştırılmaz
 
 function el(tag, attrs = {}, ...children) {
@@ -33,7 +37,9 @@ export function show(info, root, notice) {
   render(ctx).catch((error) => {
     console.warn(error.stack || error);
     return fallback(ctx, error);
-  }).catch((error) => notice(String(error.message || error)));
+  }).catch((error) => notice(String(error.message || error)))
+    // İki kare sonra içerik ekrana çizilmiştir (hız ölçümü için).
+    .then(() => requestAnimationFrame(() => requestAnimationFrame(() => !dead && window.ev.drawn(info.id))));
 
   return () => {
     dead = true;
@@ -46,6 +52,11 @@ async function render(ctx) {
   if (info.isFolder) return list(ctx, await ctx.read('folder'));
   const viewer = viewers[typeOf(info.ext)];
   if (viewer) return viewer(ctx);
+  // Kod ve düz metin: küçük resim aramadan doğrudan göster.
+  if (TEXT.has(info.ext)) {
+    const bytes = await ctx.read('head');
+    if (looksLikeText(bytes)) return textViewer(ctx, bytes);
+  }
   return fallback(ctx);
 }
 
@@ -92,15 +103,18 @@ async function textViewer(ctx, bytes) {
   const truncated = ctx.info.size > bytes.length;
   const text = decodeText(bytes) + (truncated ? '\n\n… (dosyanın devamı gösterilmiyor)' : '');
   const pre = textPage(ctx, text);
-  const { default: hljs } = await import('highlight.js/lib/common');
-  if (hljs.getLanguage(ctx.info.ext)) pre.innerHTML = hljs.highlight(text, { language: ctx.info.ext }).value;
+  if (text.length > 60000) return; // büyük dosyada renklendirme arayüzü bekletir
+  setTimeout(async () => {
+    const { default: hljs } = await import('highlight.js/lib/common');
+    if (pre.isConnected && hljs.getLanguage(ctx.info.ext)) pre.innerHTML = hljs.highlight(text, { language: ctx.info.ext }).value;
+  }, 30);
 }
 
 /** Özel görüntüleyicisi olmayan ya da açılamayan her dosya için. */
 async function fallback(ctx, error) {
   if (error) ctx.notice(`Tam önizleme yapılamadı: ${error.message || error}`);
   const image = await ctx.read('thumbnail').catch(() => null)
-    || await ctx.read('embedded').catch(() => null);
+    || (typeOf(ctx.info.ext) === 'project' ? await ctx.read('embedded').catch(() => null) : null);
   if (image) return picture(ctx, image);
   const bytes = await ctx.read('head');
   if (bytes.length && looksLikeText(bytes)) return textViewer(ctx, bytes);
@@ -114,8 +128,10 @@ async function fallback(ctx, error) {
 
 function media(ctx, tag) {
   return new Promise((resolve) => {
-    const player = el(tag, { controls: true, autoplay: true, src: ctx.url });
-    let converted = false;
+    let converted = CONVERT_MEDIA.has(ctx.info.ext);
+    const transcoded = `ev://app/transcode/${ctx.info.id}/${tag}`;
+    const player = el(tag, { controls: true, autoplay: true, src: converted ? transcoded : ctx.url });
+    if (converted) ctx.notice('Dönüştürülerek oynatılıyor (ileri sarma sınırlı).');
     player.onloadedmetadata = () => {
       if (player.videoWidth) ctx.fit(player.videoWidth, player.videoHeight);
       resolve();
@@ -127,7 +143,7 @@ function media(ctx, tag) {
       }
       converted = true;
       ctx.notice('Dönüştürülerek oynatılıyor (ileri sarma sınırlı).');
-      player.src = `ev://app/transcode/${ctx.info.id}/${tag}`;
+      player.src = transcoded;
     };
     ctx.onCleanup(() => { player.onerror = null; player.pause(); player.removeAttribute('src'); player.load(); });
     ctx.page('center').append(player);
@@ -144,19 +160,40 @@ async function pdf(ctx) {
   ctx.onCleanup(() => task.destroy());
   const doc = await task.promise;
   const holder = ctx.page('pdf');
-  const pages = Math.min(doc.numPages, 100);
-  for (let n = 1; n <= pages; n++) {
-    const page = await doc.getPage(n);
+  const ratio = Math.min(devicePixelRatio, 2);
+  const width = Math.max(holder.clientWidth, 600) - 24;
+  const first = (await doc.getPage(1)).getViewport({ scale: 1 });
+  const draw = async (canvas) => {
+    const page = await doc.getPage(Number(canvas.dataset.page));
     const base = page.getViewport({ scale: 1 });
-    const scale = Math.min(2, (Math.max(holder.clientWidth, 600) - 24) / base.width) * Math.min(devicePixelRatio, 2);
-    const viewport = page.getViewport({ scale });
-    const canvas = el('canvas', { width: viewport.width, height: viewport.height });
-    canvas.style.width = `${viewport.width / Math.min(devicePixelRatio, 2)}px`;
-    holder.append(canvas);
+    const viewport = page.getViewport({ scale: Math.min(2, width / base.width) * ratio });
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    canvas.style.width = `${viewport.width / ratio}px`;
+    canvas.style.height = 'auto';
     await page.render({ canvas, viewport }).promise;
-    if (!holder.isConnected) return;
+  };
+  // Sayfalar kaydırdıkça çizilir; açılış süresi sayfa sayısından bağımsız kalır.
+  const observer = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      observer.unobserve(target);
+      draw(target).catch((error) => console.warn(error.message));
+    }
+  }, { root: holder, rootMargin: '600px' });
+  ctx.onCleanup(() => observer.disconnect());
+  const canvases = [];
+  for (let n = 1; n <= Math.min(doc.numPages, 500); n++) {
+    const canvas = el('canvas');
+    canvas.dataset.page = n;
+    canvas.style.width = `${Math.min(width, first.width * 2)}px`;
+    canvas.style.height = `${Math.min(width, first.width * 2) * (first.height / first.width)}px`;
+    canvases.push(canvas);
+    holder.append(canvas);
   }
-  if (doc.numPages > pages) ctx.notice(`İlk ${pages} sayfa gösteriliyor (toplam ${doc.numPages}).`);
+  await draw(canvases[0]);
+  canvases.slice(1).forEach((canvas) => observer.observe(canvas));
+  if (doc.numPages > canvases.length) ctx.notice(`İlk ${canvases.length} sayfa gösteriliyor (toplam ${doc.numPages}).`);
 }
 
 async function sheet(ctx) {
@@ -319,3 +356,11 @@ const viewers = {
   archive: async (ctx) => list(ctx, await ctx.read('archive')),
   project: (ctx) => fallback(ctx),
 };
+
+/** İlk önizleme beklemesin diye sık kullanılan kütüphaneler boştayken yüklenir. */
+export function warmUp() {
+  for (const load of [() => import('pdfjs-dist'), () => import('xlsx'), () => import('docx-preview'),
+    () => import('highlight.js/lib/common'), () => import('jszip'), () => import('./model.js')]) {
+    requestIdleCallback(() => load().catch((error) => console.warn(error.message)));
+  }
+}

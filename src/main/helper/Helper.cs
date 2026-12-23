@@ -76,6 +76,10 @@ public static class EasyViewingHelper
         reader.IsBackground = true;
         reader.Start();
 
+        // COM'un ilk çağrısı yavaştır; ilk Boşluk beklemesin.
+        try { Get(Shell(), "Windows"); }
+        catch (Exception e) { Console.Error.WriteLine(e.Message); }
+
         Send("READY");
         Application.Run();
         UnhookWindowsHookEx(hook);
@@ -180,6 +184,14 @@ public static class EasyViewingHelper
         catch (Exception e) { Console.Error.WriteLine(e.Message); }
     }
 
+    static object shellApplication;
+
+    static object Shell()
+    {
+        if (shellApplication == null) shellApplication = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+        return shellApplication;
+    }
+
     static object Get(object target, string name, params object[] args)
     {
         return target.GetType().InvokeMember(name, BindingFlags.GetProperty | BindingFlags.InvokeMethod, null, target, args);
@@ -187,8 +199,13 @@ public static class EasyViewingHelper
 
     static string SelectedPath(IntPtr window)
     {
-        object shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
-        object windows = Get(shell, "Windows");
+        object windows;
+        try { windows = Get(Shell(), "Windows"); }
+        catch (TargetInvocationException)
+        {
+            shellApplication = null; // Gezgin yeniden başlamış olabilir
+            windows = Get(Shell(), "Windows");
+        }
         object view = null;
 
         if (ClassOf(window) == "CabinetWClass")

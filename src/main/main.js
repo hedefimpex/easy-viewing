@@ -8,6 +8,9 @@ const { Readable } = require('stream');
 const files = require('./files');
 const { windowBounds, isRunnable, extensionOf } = require('./core');
 
+// Windows'un pencere açılış canlandırması önizlemeyi geciktirir.
+app.commandLine.appendSwitch('wm-window-animations-disabled');
+
 const ROOT = path.join(__dirname, '..', '..');
 const DIST = path.join(ROOT, 'dist');
 
@@ -31,6 +34,7 @@ let current = null; // { id, path }
 let nextId = 1;
 let confirmRun = false;
 let userResizing = false;
+const drawn = new Map(); // id -> hız ölçümü geri çağrısı
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 function loadSettings() {
@@ -71,12 +75,15 @@ async function sendFile(file, request) {
 function transcode(file, audioOnly, request) {
   const args = ['-v', 'error', '-i', file];
   if (audioOnly) args.push('-vn', '-c:a', 'libopus', '-f', 'webm');
-  else args.push('-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '2M', '-vf', "scale='min(1280,iw)':-2", '-c:a', 'libopus', '-f', 'webm');
+  else {
+    args.push('-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-vf', "scale='min(1280,iw)':-2",
+      '-c:a', 'aac', '-g', '15', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '100000', '-f', 'mp4');
+  }
   args.push('pipe:1');
   const child = spawn(files.ffmpegPath(), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
   child.on('error', () => child.stdout.destroy());
   request.signal.addEventListener('abort', () => child.kill());
-  return new Response(Readable.toWeb(child.stdout), { headers: { 'content-type': audioOnly ? 'audio/webm' : 'video/webm' } });
+  return new Response(Readable.toWeb(child.stdout), { headers: { 'content-type': audioOnly ? 'audio/webm' : 'video/mp4' } });
 }
 
 /** Yalnızca uygulamanın kendi dosyaları ve gösterilen dosyanın klasörü sunulur. */
@@ -114,7 +121,7 @@ function createWindow() {
   win = new BrowserWindow({
     show: false, frame: false, resizable: true, fullscreenable: true, skipTaskbar: false,
     minWidth: 360, minHeight: 240, backgroundColor: '#1e1f22', icon: path.join(ROOT, 'assets', 'icon.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, spellcheck: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, spellcheck: false, backgroundThrottling: false },
   });
   win.loadURL('ev://app/index.html');
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -221,6 +228,27 @@ ipcMain.on('fit', (_event, id, size) => {
   win.setBounds(windowBounds(currentArea(), null, size));
 });
 ipcMain.on('close', hide);
+ipcMain.on('drawn', (_event, id) => drawn.get(id)?.());
+
+/** `EV_BENCH=<klasör>`: her dosyanın çizilme süresini yazar ve çıkar. */
+async function benchmark(dir) {
+  await new Promise((resolve) => setTimeout(resolve, 3000)); // oturum açıldıktan sonraki boşta hali
+  for (const round of ['ilk', 'tekrar']) {
+    for (const name of fs.readdirSync(dir).sort()) {
+      const started = process.hrtime.bigint();
+      const done = new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(false), 20000);
+        drawn.set(nextId, () => { clearTimeout(timer); resolve(true); });
+      });
+      preview(path.join(dir, name));
+      const ok = await done;
+      console.log(`BENCH ${round} ${name} ${ok ? Number(process.hrtime.bigint() - started) / 1e6 : 'zaman-asimi'}`);
+      hide();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  }
+  app.quit();
+}
 ipcMain.on('open', openInDefault);
 ipcMain.on('drop', (_event, file) => preview(file));
 
@@ -287,5 +315,6 @@ if (!app.requestSingleInstanceLock()) {
     startHelper();
     const file = fileArgument(process.argv, process.cwd());
     if (file) win.webContents.once('did-finish-load', () => preview(file));
+    if (process.env.EV_BENCH) win.webContents.once('did-finish-load', () => benchmark(process.env.EV_BENCH));
   });
 }
