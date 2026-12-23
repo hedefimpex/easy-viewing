@@ -1,0 +1,291 @@
+'use strict';
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, protocol, screen, session, shell } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const readline = require('readline');
+const { spawn } = require('child_process');
+const { Readable } = require('stream');
+const files = require('./files');
+const { windowBounds, isRunnable, extensionOf } = require('./core');
+
+const ROOT = path.join(__dirname, '..', '..');
+const DIST = path.join(ROOT, 'dist');
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'ev', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+]);
+
+const MIME = {
+  html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', wasm: 'application/wasm',
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif',
+  svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon', apng: 'image/apng', mp4: 'video/mp4', m4v: 'video/mp4',
+  webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska', ogv: 'video/ogg', mp3: 'audio/mpeg',
+  m4a: 'audio/mp4', m4b: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg',
+  opus: 'audio/ogg', flac: 'audio/flac',
+};
+
+let win = null;
+let tray = null;
+let helper = null;
+let current = null; // { id, path }
+let nextId = 1;
+let confirmRun = false;
+let userResizing = false;
+
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+function loadSettings() {
+  try { return JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { return {}; }
+}
+function saveSettings(patch) {
+  fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+  fs.writeFileSync(settingsFile(), JSON.stringify({ ...loadSettings(), ...patch }));
+}
+
+/* ---------- ev:// protokolü ---------- */
+
+async function sendFile(file, request) {
+  const stat = await fs.promises.stat(file);
+  const headers = {
+    'content-type': MIME[extensionOf(file)] || 'application/octet-stream',
+    'accept-ranges': 'bytes',
+    'access-control-allow-origin': '*',
+  };
+  let start = 0;
+  let end = stat.size - 1;
+  let status = 200;
+  const range = /bytes=(\d*)-(\d*)/.exec(request.headers.get('range') || '');
+  if (range && stat.size) {
+    if (range[1]) start = Number(range[1]);
+    if (range[2]) end = range[1] ? Math.min(Number(range[2]), end) : end;
+    if (!range[1] && range[2]) start = Math.max(0, stat.size - Number(range[2]));
+    if (start > end) return new Response(null, { status: 416 });
+    status = 206;
+    headers['content-range'] = `bytes ${start}-${end}/${stat.size}`;
+  }
+  headers['content-length'] = String(stat.size ? end - start + 1 : 0);
+  const body = stat.size ? Readable.toWeb(fs.createReadStream(file, { start, end })) : null;
+  return new Response(body, { status, headers });
+}
+
+// Tarayıcının çözemediği video ve sesleri anında dönüştürür.
+function transcode(file, audioOnly, request) {
+  const args = ['-v', 'error', '-i', file];
+  if (audioOnly) args.push('-vn', '-c:a', 'libopus', '-f', 'webm');
+  else args.push('-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '2M', '-vf', "scale='min(1280,iw)':-2", '-c:a', 'libopus', '-f', 'webm');
+  args.push('pipe:1');
+  const child = spawn(files.ffmpegPath(), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  child.on('error', () => child.stdout.destroy());
+  request.signal.addEventListener('abort', () => child.kill());
+  return new Response(Readable.toWeb(child.stdout), { headers: { 'content-type': audioOnly ? 'audio/webm' : 'video/webm' } });
+}
+
+/** Yalnızca uygulamanın kendi dosyaları ve gösterilen dosyanın klasörü sunulur. */
+function inside(base, relative) {
+  const full = path.resolve(base, relative);
+  const rel = path.relative(base, full);
+  return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? full : null;
+}
+
+async function handle(request) {
+  const url = new URL(request.url);
+  const parts = url.pathname.split('/').slice(1).map(decodeURIComponent);
+  try {
+    if (url.host === 'app') {
+      if (parts[0] === 'file' || parts[0] === 'transcode') {
+        if (!current || Number(parts[1]) !== current.id) return new Response(null, { status: 404 });
+        if (parts[0] === 'transcode') return transcode(current.path, parts[2] === 'audio', request);
+        // file/<id>/<ad>: ad, glTF/OBJ'nin yanındaki dokuları da çözebilsin diye klasöre görelidir.
+        const relative = parts.slice(2).join('/');
+        const target = relative === path.basename(current.path) ? current.path : inside(path.dirname(current.path), relative);
+        return target ? sendFile(target, request) : new Response(null, { status: 403 });
+      }
+      const asset = inside(DIST, parts.join('/'));
+      if (asset) return sendFile(asset, request);
+    }
+    return new Response(null, { status: 404 });
+  } catch {
+    return new Response(null, { status: 404 });
+  }
+}
+
+/* ---------- pencere ---------- */
+
+function createWindow() {
+  win = new BrowserWindow({
+    show: false, frame: false, resizable: true, fullscreenable: true, skipTaskbar: false,
+    minWidth: 360, minHeight: 240, backgroundColor: '#1e1f22', icon: path.join(ROOT, 'assets', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, spellcheck: false },
+  });
+  win.loadURL('ev://app/index.html');
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+
+  // Tuşlar burada yakalanır; odak bir iframe'de ya da videoda olsa da çalışır.
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.control || input.alt || input.meta) return;
+    if (input.code === 'Space' || input.key === 'Escape') {
+      event.preventDefault();
+      if (!input.isAutoRepeat) hide();
+    } else if (input.code === 'KeyO') {
+      event.preventDefault();
+      if (!input.isAutoRepeat) openInDefault();
+    }
+  });
+
+  win.on('blur', () => { if (!process.env.EV_KEEP_OPEN) hide(); });
+  win.on('will-resize', () => { userResizing = true; });
+  win.on('resized', () => {
+    if (userResizing && !win.isMaximized() && !win.isFullScreen()) {
+      const { width, height } = win.getBounds();
+      saveSettings({ size: { width, height } });
+    }
+    userResizing = false;
+  });
+  win.on('close', (event) => {
+    if (!app.isQuitting) { event.preventDefault(); hide(); }
+  });
+}
+
+const currentArea = () => screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+
+function preview(file) {
+  if (!win) return;
+  let stat;
+  try { stat = fs.statSync(file); } catch { return; }
+  current = { id: nextId++, path: file };
+  confirmRun = false;
+  if (win.isFullScreen()) win.setFullScreen(false);
+  if (win.isMaximized()) win.unmaximize();
+  win.setBounds(windowBounds(currentArea(), loadSettings().size));
+  win.webContents.send('show', {
+    id: current.id, name: path.basename(file), ext: extensionOf(file), isFolder: stat.isDirectory(),
+    size: stat.size, modified: stat.mtimeMs,
+  });
+  win.show();
+  win.focus();
+  if (helper) {
+    const handleBuffer = win.getNativeWindowHandle();
+    const hwnd = handleBuffer.length === 8 ? handleBuffer.readBigUInt64LE() : BigInt(handleBuffer.readUInt32LE());
+    helper.stdin.write(`FOCUS ${hwnd}\n`);
+  }
+}
+
+function hide() {
+  if (!win || !win.isVisible()) return;
+  current = null;
+  win.webContents.send('show', null); // video ve sesi durdurur
+  win.hide();
+}
+
+async function openInDefault() {
+  if (!current) return;
+  if (isRunnable(current.path) && !confirmRun) {
+    confirmRun = true;
+    win.webContents.send('confirm-run');
+    return;
+  }
+  const file = current.path;
+  const error = await shell.openPath(file);
+  if (error) win.webContents.send('error', `Açılamadı: ${error}`);
+  else hide();
+}
+
+/* ---------- renderer istekleri ---------- */
+
+const readers = {
+  head: (file) => files.head(file),
+  folder: files.folder,
+  archive: files.archive,
+  embedded: files.embeddedImage,
+  convert: files.convertImage,
+  doc: files.legacyDoc,
+  msg: files.outlookMessage,
+  // Windows'ta Gezgin'in kullandığı küçük resim işleyicisi (yüklü programların eklentileri dahil).
+  thumbnail: async (file) => {
+    if (process.platform !== 'linux') {
+      try {
+        const image = await nativeImage.createThumbnailFromPath(file, { width: 1024, height: 1024 });
+        if (!image.isEmpty()) return image.toPNG();
+      } catch { /* işleyici yok */ }
+    }
+    return null;
+  },
+};
+
+ipcMain.handle('read', (_event, kind, id) => {
+  if (!current || current.id !== id || !Object.hasOwn(readers, kind)) throw new Error('Geçersiz istek');
+  return readers[kind](current.path);
+});
+ipcMain.on('fit', (_event, id, size) => {
+  if (!current || current.id !== id || loadSettings().size || win.isMaximized()) return;
+  win.setBounds(windowBounds(currentArea(), null, size));
+});
+ipcMain.on('close', hide);
+ipcMain.on('open', openInDefault);
+ipcMain.on('drop', (_event, file) => preview(file));
+
+/* ---------- Windows yardımcısı ve tepsi ---------- */
+
+function startHelper() {
+  if (process.platform !== 'win32') return;
+  const dir = app.isPackaged ? path.join(process.resourcesPath, 'helper') : path.join(__dirname, 'helper');
+  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  helper = spawn(powershell, ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(dir, 'helper.ps1')],
+    { windowsHide: true });
+  readline.createInterface({ input: helper.stdout }).on('line', (line) => {
+    if (line.startsWith('PREVIEW ')) preview(Buffer.from(line.slice(8), 'base64').toString('utf8'));
+  });
+  let errors = '';
+  helper.stderr.on('data', (data) => { errors = (errors + data).slice(-2000); });
+  helper.on('exit', (code) => {
+    helper = null;
+    if (!app.isQuitting) dialog.showErrorBox('Easy Viewing', `Boşluk tuşu yardımcısı durdu (kod ${code}).\n${errors}`);
+  });
+}
+
+function createTray() {
+  tray = new Tray(path.join(ROOT, 'assets', 'tray.png'));
+  tray.setToolTip('Easy Viewing: Gezgin\'de dosya seçip Boşluk tuşuna basın');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    {
+      label: 'Dosya önizle…',
+      click: async () => {
+        const result = await dialog.showOpenDialog({ properties: ['openFile'] });
+        if (!result.canceled) preview(result.filePaths[0]);
+      },
+    },
+    {
+      label: 'Windows ile başlat', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin,
+      click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked }),
+    },
+    { label: 'Önizleme boyutunu sıfırla', click: () => saveSettings({ size: null }) },
+    { type: 'separator' },
+    { label: 'Çıkış', click: () => app.quit() },
+  ]));
+}
+
+// Geliştirmede ilk bayraksız argüman uygulama klasörüdür.
+const fileArgument = (argv, cwd) => argv.slice(1).filter((a) => !a.startsWith('-')).slice(app.isPackaged ? 0 : 1)
+  .map((a) => path.resolve(cwd, a)).find((a) => fs.existsSync(a));
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, argv, cwd) => {
+    const file = fileArgument(argv, cwd);
+    if (file) preview(file);
+  });
+  app.on('before-quit', () => { app.isQuitting = true; helper?.stdin.end(); });
+  app.on('window-all-closed', () => {});
+  app.whenReady().then(() => {
+    protocol.handle('ev', handle);
+    // Önizlenen dosyalar ağa erişemez.
+    session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'ftp://*/*'] },
+      (_details, callback) => callback({ cancel: true }));
+    createWindow();
+    createTray();
+    startHelper();
+    const file = fileArgument(process.argv, process.cwd());
+    if (file) win.webContents.once('did-finish-load', () => preview(file));
+  });
+}

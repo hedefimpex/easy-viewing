@@ -1,0 +1,235 @@
+// Gezgin'de ve masaüstünde Boşluk tuşunu yakalar, seçili dosyanın yolunu stdout'a yazar.
+// Windows PowerShell 5.1 içindeki C# 5 derleyicisiyle derlenir: yeni sözdizimi kullanmayın.
+using System;
+using System.Collections;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+public static class EasyViewingHelper
+{
+    delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct KBDLLHOOKSTRUCT { public uint vkCode; public uint scanCode; public uint flags; public uint time; public IntPtr extra; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct RECT { public int left, top, right, bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct GUITHREADINFO
+    {
+        public int cbSize; public int flags;
+        public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+        public RECT rcCaret;
+    }
+
+    [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr hMod, uint threadId);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string name);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+
+    [ComImport, Guid("6d5140c1-7436-11ce-8034-00aa006009fa"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IServiceProvider
+    {
+        [PreserveSig] int QueryService(ref Guid service, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object obj);
+    }
+
+    [ComImport, Guid("000214E2-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellBrowser
+    {
+        [PreserveSig] int GetWindow(out IntPtr hwnd);
+    }
+
+    const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, VK_SPACE = 0x20;
+
+    static IntPtr hook;
+    static HookProc proc;
+    static Control ui;
+    static bool swallowed;
+    static uint lastTyped;
+
+    public static void Run()
+    {
+        ui = new Control();
+        ui.CreateControl();
+        IntPtr unused = ui.Handle;
+        proc = OnKey;
+        hook = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(null), 0);
+        if (hook == IntPtr.Zero) { Send("ERROR hook"); return; }
+
+        Thread reader = new Thread(ReadCommands);
+        reader.IsBackground = true;
+        reader.Start();
+
+        Send("READY");
+        Application.Run();
+        UnhookWindowsHookEx(hook);
+    }
+
+    // Ana süreç kapanınca stdin kapanır ve yardımcı da çıkar.
+    static void ReadCommands()
+    {
+        string line;
+        while ((line = Console.In.ReadLine()) != null)
+        {
+            long handle;
+            if (line.StartsWith("FOCUS ") && long.TryParse(line.Substring(6), out handle))
+            {
+                IntPtr target = new IntPtr(handle);
+                ui.BeginInvoke((MethodInvoker)delegate { Focus(target); });
+            }
+        }
+        Environment.Exit(0);
+    }
+
+    static void Focus(IntPtr hwnd)
+    {
+        uint pid;
+        uint fore = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+        uint mine = GetCurrentThreadId();
+        AttachThreadInput(mine, fore, true);
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        AttachThreadInput(mine, fore, false);
+    }
+
+    static void Send(string line)
+    {
+        Console.Out.WriteLine(line);
+        Console.Out.Flush();
+    }
+
+    static string ClassOf(IntPtr hwnd)
+    {
+        StringBuilder name = new StringBuilder(256);
+        GetClassName(hwnd, name, name.Capacity);
+        return name.ToString();
+    }
+
+    static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+    // Yalnızca dosya listesi odaktayken: yeniden adlandırma, adres çubuğu ve arama kutusu hariç.
+    static bool InFileList(out IntPtr window)
+    {
+        window = GetForegroundWindow();
+        string top = ClassOf(window);
+        if (top != "CabinetWClass" && top != "Progman" && top != "WorkerW") return false;
+
+        uint pid;
+        GUITHREADINFO info = new GUITHREADINFO();
+        info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (!GetGUIThreadInfo(GetWindowThreadProcessId(window, out pid), ref info)) return false;
+        string focus = ClassOf(info.hwndFocus);
+        return focus == "DirectUIHWND" || focus == "SysListView32";
+    }
+
+    static IntPtr OnKey(int code, IntPtr wParam, IntPtr lParam)
+    {
+        if (code >= 0)
+        {
+            KBDLLHOOKSTRUCT key = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+            int message = wParam.ToInt32();
+            if (key.vkCode == VK_SPACE)
+            {
+                if (message == WM_KEYUP && swallowed) { swallowed = false; return new IntPtr(1); }
+                if (message == WM_KEYDOWN)
+                {
+                    if (swallowed) return new IntPtr(1); // tuş tekrarı
+                    bool modified = Down(0x10) || Down(0x11) || Down(0x12) || Down(0x5B) || Down(0x5C);
+                    bool typing = key.time - lastTyped < 1000; // Gezgin'de yazarak arama
+                    IntPtr window;
+                    if (!modified && !typing && InFileList(out window))
+                    {
+                        swallowed = true;
+                        // Kanca hızlı dönmeli; COM sorgusu sonra yapılır.
+                        ui.BeginInvoke((MethodInvoker)delegate { Report(window); });
+                        return new IntPtr(1);
+                    }
+                }
+            }
+            else if (message == WM_KEYDOWN && key.vkCode >= 0x30 && key.vkCode <= 0x5A)
+            {
+                lastTyped = key.time;
+            }
+        }
+        return CallNextHookEx(hook, code, wParam, lParam);
+    }
+
+    static void Report(IntPtr window)
+    {
+        try
+        {
+            string path = SelectedPath(window);
+            if (path != null) Send("PREVIEW " + Convert.ToBase64String(Encoding.UTF8.GetBytes(path)));
+        }
+        catch (Exception e) { Console.Error.WriteLine(e.Message); }
+    }
+
+    static object Get(object target, string name, params object[] args)
+    {
+        return target.GetType().InvokeMember(name, BindingFlags.GetProperty | BindingFlags.InvokeMethod, null, target, args);
+    }
+
+    static string SelectedPath(IntPtr window)
+    {
+        object shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+        object windows = Get(shell, "Windows");
+        object view = null;
+
+        if (ClassOf(window) == "CabinetWClass")
+        {
+            // Windows 11 sekmeleri aynı HWND'yi paylaşır; etkin sekme ilk ShellTabWindowClass'tır.
+            IntPtr tab = FindWindowEx(window, IntPtr.Zero, "ShellTabWindowClass", null);
+            int count = (int)Get(windows, "Count");
+            for (int i = 0; i < count && view == null; i++)
+            {
+                object item = Get(windows, "Item", i);
+                if (item == null || Convert.ToInt64(Get(item, "HWND")) != window.ToInt64()) continue;
+                if (tab != IntPtr.Zero && TabOf(item) != tab) continue;
+                view = item;
+            }
+        }
+        else
+        {
+            object[] args = new object[] { 0, null, 8 /* SWC_DESKTOP */, 0, 1 /* SWFO_NEEDDISPATCH */ };
+            ParameterModifier byRef = new ParameterModifier(5);
+            byRef[3] = true;
+            view = windows.GetType().InvokeMember("FindWindowSW", BindingFlags.InvokeMethod, null, windows, args,
+                new ParameterModifier[] { byRef }, null, null);
+        }
+        if (view == null) return null;
+
+        object selected = Get(Get(view, "Document"), "SelectedItems");
+        if ((int)Get(selected, "Count") == 0) return null;
+        string path = (string)Get(Get(selected, "Item", 0), "Path");
+        return File.Exists(path) || Directory.Exists(path) ? path : null;
+    }
+
+    static IntPtr TabOf(object browserWindow)
+    {
+        IServiceProvider provider = browserWindow as IServiceProvider;
+        if (provider == null) return IntPtr.Zero;
+        Guid service = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837"); // SID_STopLevelBrowser
+        Guid iid = typeof(IShellBrowser).GUID;
+        object browser;
+        if (provider.QueryService(ref service, ref iid, out browser) != 0) return IntPtr.Zero;
+        IntPtr hwnd;
+        ((IShellBrowser)browser).GetWindow(out hwnd);
+        return hwnd;
+    }
+}

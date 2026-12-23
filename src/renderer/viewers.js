@@ -1,0 +1,321 @@
+import { typeOf, looksLikeText, decodeText, rtfToText } from './types.js';
+
+const MAX_PARSE = 80 * 1024 * 1024; // bundan büyük belgeler ayrıştırılmaz
+
+function el(tag, attrs = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), attrs);
+  node.append(...children);
+  return node;
+}
+
+/** Dosyayı `root` içine çizer; temizleme fonksiyonu döndürür. */
+export function show(info, root, notice) {
+  const cleanups = [];
+  let dead = false;
+  const page = (className) => {
+    const node = el('div', { className: `page ${className || ''}` });
+    if (!dead) root.replaceChildren(node);
+    return node;
+  };
+  const url = `ev://app/file/${info.id}/${encodeURIComponent(info.name)}`;
+  const ctx = {
+    info, url, page, notice,
+    onCleanup: (fn) => (dead ? fn() : cleanups.push(fn)),
+    read: (kind) => window.ev.read(kind, info.id),
+    fit: (width, height) => !dead && window.ev.fit(info.id, { width, height }),
+    bytes: async () => {
+      if (info.size > MAX_PARSE) throw new Error('Dosya bu önizleme için çok büyük');
+      return new Uint8Array(await (await fetch(url)).arrayBuffer());
+    },
+  };
+
+  page('center').append(el('span', { className: 'muted', textContent: 'Yükleniyor…' }));
+  render(ctx).catch((error) => {
+    console.warn(error.stack || error);
+    return fallback(ctx, error);
+  }).catch((error) => notice(String(error.message || error)));
+
+  return () => {
+    dead = true;
+    cleanups.forEach((fn) => fn());
+  };
+}
+
+async function render(ctx) {
+  const { info } = ctx;
+  if (info.isFolder) return list(ctx, await ctx.read('folder'));
+  const viewer = viewers[typeOf(info.ext)];
+  if (viewer) return viewer(ctx);
+  return fallback(ctx);
+}
+
+function list(ctx, names) {
+  ctx.page().append(el('ul', { className: 'list' }, ...names.map((n) => el('li', { textContent: n }))));
+}
+
+/** Resim blob'unu gösterir ve pencereyi ona göre boyutlandırır. */
+function picture(ctx, source) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      ctx.page('center').append(img);
+      ctx.fit(img.naturalWidth || 800, img.naturalHeight || 600);
+      resolve();
+    };
+    img.onerror = () => reject(new Error('Resim açılamadı'));
+    if (typeof source === 'string') img.src = source;
+    else {
+      img.src = URL.createObjectURL(new Blob([source]));
+      ctx.onCleanup(() => URL.revokeObjectURL(img.src));
+    }
+  });
+}
+
+function canvasPicture(ctx, canvas) {
+  ctx.page('center').append(canvas);
+  ctx.fit(canvas.width, canvas.height);
+}
+
+function pixels(ctx, rgba, width, height) {
+  const canvas = el('canvas', { width, height });
+  canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, width * height * 4), width, height), 0, 0);
+  canvasPicture(ctx, canvas);
+}
+
+function textPage(ctx, text, language) {
+  const pre = el('pre', { className: 'text', textContent: text });
+  ctx.page().append(pre);
+  return pre;
+}
+
+async function textViewer(ctx, bytes) {
+  const truncated = ctx.info.size > bytes.length;
+  const text = decodeText(bytes) + (truncated ? '\n\n… (dosyanın devamı gösterilmiyor)' : '');
+  const pre = textPage(ctx, text);
+  const { default: hljs } = await import('highlight.js/lib/common');
+  if (hljs.getLanguage(ctx.info.ext)) pre.innerHTML = hljs.highlight(text, { language: ctx.info.ext }).value;
+}
+
+/** Özel görüntüleyicisi olmayan ya da açılamayan her dosya için. */
+async function fallback(ctx, error) {
+  if (error) ctx.notice(`Tam önizleme yapılamadı: ${error.message || error}`);
+  const image = await ctx.read('thumbnail').catch(() => null)
+    || await ctx.read('embedded').catch(() => null);
+  if (image) return picture(ctx, image);
+  const bytes = await ctx.read('head');
+  if (bytes.length && looksLikeText(bytes)) return textViewer(ctx, bytes);
+  const hex = [];
+  for (let i = 0; i < Math.min(bytes.length, 512); i += 16) {
+    const row = [...bytes.subarray(i, i + 16)];
+    hex.push(`${i.toString(16).padStart(6, '0')}  ${row.map((b) => b.toString(16).padStart(2, '0')).join(' ').padEnd(47)}  ${row.map((b) => (b > 31 && b < 127 ? String.fromCharCode(b) : '.')).join('')}`);
+  }
+  textPage(ctx, `.${ctx.info.ext || '?'} dosyasının içeriği önizlenemiyor. Varsayılan programda açmak için O tuşuna basın.\n\n${hex.join('\n')}`);
+}
+
+function media(ctx, tag) {
+  return new Promise((resolve) => {
+    const player = el(tag, { controls: true, autoplay: true, src: ctx.url });
+    let converted = false;
+    player.onloadedmetadata = () => {
+      if (player.videoWidth) ctx.fit(player.videoWidth, player.videoHeight);
+      resolve();
+    };
+    player.onerror = () => {
+      if (converted) {
+        fallback(ctx, new Error('Bu ses/video çözülemedi')).then(resolve);
+        return;
+      }
+      converted = true;
+      ctx.notice('Dönüştürülerek oynatılıyor (ileri sarma sınırlı).');
+      player.src = `ev://app/transcode/${ctx.info.id}/${tag}`;
+    };
+    ctx.onCleanup(() => { player.onerror = null; player.pause(); player.removeAttribute('src'); player.load(); });
+    ctx.page('center').append(player);
+  });
+}
+
+async function pdf(ctx) {
+  const pdfjs = await import('pdfjs-dist');
+  pdfjs.GlobalWorkerOptions.workerSrc = 'ev://app/pdf.worker.min.mjs';
+  const task = pdfjs.getDocument({
+    url: ctx.url, cMapUrl: 'ev://app/cmaps/', cMapPacked: true,
+    standardFontDataUrl: 'ev://app/standard_fonts/', wasmUrl: 'ev://app/wasm/',
+  });
+  ctx.onCleanup(() => task.destroy());
+  const doc = await task.promise;
+  const holder = ctx.page('pdf');
+  const pages = Math.min(doc.numPages, 100);
+  for (let n = 1; n <= pages; n++) {
+    const page = await doc.getPage(n);
+    const base = page.getViewport({ scale: 1 });
+    const scale = Math.min(2, (Math.max(holder.clientWidth, 600) - 24) / base.width) * Math.min(devicePixelRatio, 2);
+    const viewport = page.getViewport({ scale });
+    const canvas = el('canvas', { width: viewport.width, height: viewport.height });
+    canvas.style.width = `${viewport.width / Math.min(devicePixelRatio, 2)}px`;
+    holder.append(canvas);
+    await page.render({ canvas, viewport }).promise;
+    if (!holder.isConnected) return;
+  }
+  if (doc.numPages > pages) ctx.notice(`İlk ${pages} sayfa gösteriliyor (toplam ${doc.numPages}).`);
+}
+
+async function sheet(ctx) {
+  const XLSX = await import('xlsx');
+  const data = await ctx.bytes();
+  const text = ['csv', 'tsv', 'prn'].includes(ctx.info.ext);
+  const book = XLSX.read(text ? decodeText(data) : data, { type: text ? 'string' : 'array', sheetRows: 1000 });
+  const holder = ctx.page('paper');
+  const tabs = el('div', { className: 'tabs' });
+  const body = el('div');
+  const open = (name, button) => {
+    const rows = XLSX.utils.sheet_to_json(book.Sheets[name], { header: 1, raw: false, defval: '' });
+    // innerHTML kullanılmaz: hücre içeriği güvenilmez.
+    body.replaceChildren(el('table', {}, ...rows.map((row) => el('tr', {}, ...row.slice(0, 100).map((v) => el('td', { textContent: v }))))));
+    for (const b of tabs.children) b.classList.toggle('on', b === button);
+  };
+  for (const name of book.SheetNames) {
+    const button = el('button', { textContent: name });
+    button.onclick = () => open(name, button);
+    tabs.append(button);
+  }
+  holder.append(tabs, body);
+  open(book.SheetNames[0], tabs.firstChild);
+}
+
+const xmlDoc = (text) => new DOMParser().parseFromString(text, 'application/xml');
+
+async function slides(ctx) {
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync(await ctx.bytes());
+  const number = (name) => Number(/slide(\d+)\.xml$/.exec(name)[1]);
+  const names = Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a, b) => number(a) - number(b));
+  if (!names.length) throw new Error('Slayt bulunamadı');
+  const holder = ctx.page('paper');
+  for (const name of names) {
+    const card = el('section', { className: 'slide' }, el('small', { textContent: `Slayt ${number(name)}` }));
+    const xml = xmlDoc(await zip.file(name).async('string'));
+    for (const paragraph of xml.getElementsByTagName('a:p')) {
+      const line = [...paragraph.getElementsByTagName('a:t')].map((t) => t.textContent).join('');
+      if (line) card.append(el('p', { textContent: line }));
+    }
+    const rels = zip.file(name.replace('slides/', 'slides/_rels/') + '.rels');
+    if (rels) {
+      for (const rel of xmlDoc(await rels.async('string')).getElementsByTagName('Relationship')) {
+        const target = rel.getAttribute('Target');
+        const image = /\.(png|jpe?g|gif|bmp)$/i.test(target) && zip.file(target.replace('..', 'ppt'));
+        if (!image) continue;
+        const src = URL.createObjectURL(await image.async('blob'));
+        ctx.onCleanup(() => URL.revokeObjectURL(src));
+        card.append(el('img', { src }));
+      }
+    }
+    holder.append(card);
+  }
+}
+
+async function sanitized(ctx, html) {
+  const { default: DOMPurify } = await import('dompurify');
+  const holder = ctx.page('paper prose');
+  holder.innerHTML = DOMPurify.sanitize(html, { FORBID_TAGS: ['style', 'form'] });
+  holder.onclick = (e) => e.preventDefault();
+}
+
+function mail(ctx, m) {
+  textPage(ctx, `Konu: ${m.subject || ''}\nKimden: ${m.from || ''}\nKime: ${m.to || ''}\n\n${m.text || ''}`);
+}
+
+const viewers = {
+  image: async (ctx) => {
+    if (ctx.info.ext !== 'svgz') return picture(ctx, ctx.url);
+    const stream = new Blob([await ctx.bytes()]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return picture(ctx, new Blob([await new Response(stream).arrayBuffer()], { type: 'image/svg+xml' }));
+  },
+  tiff: async (ctx) => {
+    const { default: UTIF } = await import('utif');
+    const data = await ctx.bytes();
+    const [first] = UTIF.decode(data);
+    UTIF.decodeImage(data, first);
+    pixels(ctx, UTIF.toRGBA8(first), first.width, first.height);
+  },
+  heic: async (ctx) => {
+    const { default: libheif } = await import('libheif-js/wasm-bundle');
+    const [image] = new libheif.HeifDecoder().decode(await ctx.bytes());
+    if (!image) throw new Error('HEIC çözülemedi');
+    const width = image.get_width();
+    const height = image.get_height();
+    const rgba = await new Promise((resolve, reject) => image.display(
+      { data: new Uint8ClampedArray(width * height * 4), width, height },
+      (result) => (result ? resolve(result.data) : reject(new Error('HEIC çözülemedi')))));
+    pixels(ctx, rgba, width, height);
+  },
+  psd: async (ctx) => {
+    const agPsd = await import('ag-psd');
+    const readPsd = agPsd.readPsd || agPsd.default.readPsd;
+    const psd = readPsd(await ctx.bytes(), { skipLayerImageData: true, skipThumbnail: true });
+    if (!psd.canvas) throw new Error('Birleşik görüntü yok');
+    canvasPicture(ctx, psd.canvas);
+  },
+  convert: async (ctx) => picture(ctx, await ctx.read('convert')),
+  raw: async (ctx) => {
+    const image = await ctx.read('embedded').catch(() => null);
+    return image ? picture(ctx, image) : fallback(ctx);
+  },
+  video: (ctx) => media(ctx, 'video'),
+  audio: (ctx) => media(ctx, 'audio'),
+  pdf,
+  docx: async (ctx) => {
+    const { renderAsync } = await import('docx-preview');
+    const data = await ctx.bytes();
+    const holder = ctx.page();
+    await renderAsync(data, holder, undefined, { renderAltChunks: false });
+    holder.onclick = (e) => e.preventDefault();
+  },
+  doc: async (ctx) => textPage(ctx, await ctx.read('doc')),
+  sheet,
+  slides,
+  odf: async (ctx) => {
+    const { default: JSZip } = await import('jszip');
+    const zip = await JSZip.loadAsync(await ctx.bytes());
+    const xml = xmlDoc(await zip.file('content.xml').async('string'));
+    const lines = [...xml.querySelectorAll('*')].filter((n) => n.localName === 'p' || n.localName === 'h').map((n) => n.textContent);
+    if (!lines.join('').trim()) return fallback(ctx);
+    textPage(ctx, lines.join('\n'));
+  },
+  rtf: async (ctx) => textPage(ctx, rtfToText(new TextDecoder('latin1').decode(await ctx.bytes()))),
+  eml: async (ctx) => {
+    const { default: PostalMime } = await import('postal-mime');
+    const m = await PostalMime.parse(await ctx.bytes());
+    const address = (a) => (a ? [a.name, a.address].filter(Boolean).join(' ') : '');
+    const text = m.text || new DOMParser().parseFromString(m.html || '', 'text/html').body.textContent;
+    mail(ctx, { subject: m.subject, from: address(m.from), to: (m.to || []).map(address).join(', '), text });
+  },
+  msg: async (ctx) => mail(ctx, await ctx.read('msg')),
+  markdown: async (ctx) => {
+    const { marked } = await import('marked');
+    await sanitized(ctx, marked.parse(decodeText(await ctx.bytes())));
+  },
+  html: async (ctx) => {
+    // Boş sandbox: betik yok, uygulamaya erişim yok.
+    const frame = el('iframe', { srcdoc: decodeText(await ctx.bytes()) });
+    frame.setAttribute('sandbox', '');
+    ctx.page().append(frame);
+  },
+  font: async (ctx) => {
+    const family = `preview-${ctx.info.id}`;
+    const face = new FontFace(family, await ctx.bytes());
+    await face.load();
+    document.fonts.add(face);
+    ctx.onCleanup(() => document.fonts.delete(face));
+    const holder = ctx.page('paper specimen');
+    holder.style.fontFamily = family;
+    for (const size of [48, 32, 20, 14]) {
+      const p = el('p', { textContent: 'Pijamalı hasta yağız şoföre çabucak güvendi. ABCÇDEFGĞHIİJKLMNOÖPRSŞTUÜVYZ 0123456789' });
+      p.style.fontSize = `${size}px`;
+      holder.append(p);
+    }
+  },
+  model: async (ctx) => (await import('./model.js')).showModel(ctx),
+  cad: async (ctx) => (await import('./model.js')).showModel(ctx),
+  archive: async (ctx) => list(ctx, await ctx.read('archive')),
+  project: (ctx) => fallback(ctx),
+};

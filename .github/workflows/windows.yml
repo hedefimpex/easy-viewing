@@ -1,0 +1,26 @@
+name: Windows kurulum dosyası
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Boşluk tuşu yardımcısını derle
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File src/main/helper/helper.ps1 -SelfTest
+      - run: npm run dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EasyViewing-kurulum
+          path: release/*.exe
+          if-no-files-found: error

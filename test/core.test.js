@@ -1,0 +1,47 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const { execFileSync } = require('node:child_process');
+const { windowBounds, isRunnable, largestJpeg } = require('../src/main/core');
+const files = require('../src/main/files');
+
+const area = { x: 0, y: 0, width: 1920, height: 1040 };
+
+test('varsayılan boyut monitöre göre ve ortalı', () => {
+  const b = windowBounds(area);
+  assert.deepStrictEqual(b, { x: 384, y: 130, width: 1152, height: 780 });
+});
+
+test('kayıtlı boyut kullanılır, küçük monitöre sığdırılır', () => {
+  assert.strictEqual(windowBounds(area, { width: 900, height: 700 }).width, 900);
+  const small = windowBounds({ x: 100, y: 0, width: 800, height: 600 }, { width: 3000, height: 2000 });
+  assert.deepStrictEqual([small.width, small.height, small.x], [760, 570, 120]);
+});
+
+test('resim oranı korunur', () => {
+  const b = windowBounds(area, null, { width: 4000, height: 2000 });
+  assert.deepStrictEqual([b.width, b.height], [1344, 712]);
+});
+
+test('çalıştırılabilir türler', () => {
+  assert.ok(isRunnable('C:/a/kur.EXE'));
+  assert.ok(isRunnable('x.ps1'));
+  assert.ok(!isRunnable('foto.jpg'));
+});
+
+test('RAW içindeki en büyük JPEG bulunur', () => {
+  const jpeg = (w, h) => execFileSync(files.ffmpegPath(), ['-v', 'error', '-f', 'lavfi', '-i', `testsrc=size=${w}x${h}`, '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1']);
+  const small = jpeg(64, 48);
+  const big = jpeg(320, 240);
+  const raw = Buffer.concat([Buffer.from('II*\0'), small, Buffer.alloc(50), big, Buffer.alloc(50)]);
+  assert.deepStrictEqual(largestJpeg(raw), big);
+  assert.strictEqual(largestJpeg(Buffer.from('jpeg yok')), null);
+});
+
+test('dosya türü, metin algılama ve RTF', async () => {
+  const { typeOf, looksLikeText, rtfToText } = await import('../src/renderer/types.js');
+  assert.strictEqual(typeOf('cr3'), 'raw');
+  assert.strictEqual(typeOf('bilinmeyen'), null);
+  assert.ok(looksLikeText(Buffer.from('merhaba\nğüş')));
+  assert.ok(!looksLikeText(Buffer.from([1, 0, 2])));
+  assert.strictEqual(rtfToText("{\\rtf1{\\fonttbl{\\f0 A;}}Bir\\par iki \\'fd}"), 'Bir\niki ı');
+});

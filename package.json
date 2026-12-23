@@ -1,0 +1,68 @@
+{
+  "name": "easy-viewing",
+  "version": "1.0.0",
+  "description": "Windows için Boşluk tuşuyla dosya önizleme",
+  "main": "src/main/main.js",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "npm run build && electron .",
+    "test": "node --test test/*.test.js",
+    "dist": "npm run build && electron-builder --win nsis --publish never"
+  },
+  "author": "hedefimpex",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@kenjiuno/msgreader": "^1.29.0",
+    "ffmpeg-static": "^5.3.0",
+    "jszip": "^3.10.2",
+    "word-extractor": "^1.0.4",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "three": "^0.188.0",
+    "pdfjs-dist": "^6.5.438",
+    "docx-preview": "^0.4.1",
+    "ag-psd": "^34.2.8",
+    "utif": "^3.1.0",
+    "libheif-js": "^1.23.7",
+    "highlight.js": "^11.13.0",
+    "marked": "^18.4.4",
+    "dompurify": "^3.5.2",
+    "postal-mime": "^4.3.0",
+    "occt-import-js": "^0.0.23"
+  },
+  "private": true,
+  "build": {
+    "appId": "com.hedefimpex.easyviewing",
+    "productName": "Easy Viewing",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/main/**",
+      "dist/**",
+      "assets/**",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**"
+    ],
+    "extraResources": [
+      {
+        "from": "src/main/helper",
+        "to": "helper"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false
+    }
+  }
+}
