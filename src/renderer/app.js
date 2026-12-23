@@ -1,6 +1,8 @@
 import { show, warmUp } from './viewers.js';
+import { enableZoom } from './zoom.js';
 
 warmUp();
+enableZoom(document.getElementById('view'));
 
 const $ = (id) => document.getElementById(id);
 let dispose = null;

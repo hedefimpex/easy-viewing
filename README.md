@@ -9,6 +9,9 @@ macOS Quick Look benzeri, Windows 10/11 için dosya önizleyici.
 | **Boşluk** (Gezgin'de veya masaüstünde dosya seçiliyken) | Önizlemeyi açar |
 | **Boşluk**, **Esc**, ✕ veya pencerenin dışına tıklamak | Kapatır |
 | **O** | Dosyayı varsayılan programında açar (çalıştırılabilir dosyalarda iki kez basılır) |
+| Fare tekeri (resim, video, 3B model) | İmlecin olduğu noktaya yakınlaştırır/uzaklaştırır |
+| **Ctrl** + fare tekeri (PDF, belge, tablo, metin) | Aynı şekilde yakınlaştırır; tek başına teker sayfayı kaydırır |
+| Yakınlaştırılmış resmi sürüklemek / çift tıklamak | Gezdirir / ilk boyuta döner |
 | Kenar veya köşeden sürüklemek | Boyutlandırır; boyut sonraki açılışlarda hatırlanır |
 
 İlk açılışta boyut monitöre göre belirlenir (resim ve videoda en-boy oranı korunur).

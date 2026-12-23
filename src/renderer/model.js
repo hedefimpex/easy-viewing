@@ -89,6 +89,8 @@ export async function showModel(ctx) {
   camera.position.copy(center).add(new THREE.Vector3(1, 0.7, 1.3).normalize().multiplyScalar(radius * 3));
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.copy(center);
+  controls.zoomToCursor = true;
+  holder.dataset.zoom = 'own';
 
   const resize = () => {
     const { clientWidth: w, clientHeight: h } = holder;

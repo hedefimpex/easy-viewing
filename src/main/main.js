@@ -272,7 +272,7 @@ function startHelper() {
 }
 
 function createTray() {
-  tray = new Tray(path.join(ROOT, 'assets', 'tray.png'));
+  tray = new Tray(path.join(ROOT, 'assets', process.platform === 'win32' ? 'icon.ico' : 'tray.png'));
   tray.setToolTip('Easy Viewing: Gezgin\'de dosya seçip Boşluk tuşuna basın');
   tray.setContextMenu(Menu.buildFromTemplate([
     {

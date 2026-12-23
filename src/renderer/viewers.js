@@ -163,15 +163,21 @@ async function pdf(ctx) {
   const ratio = Math.min(devicePixelRatio, 2);
   const width = Math.max(holder.clientWidth, 600) - 24;
   const first = (await doc.getPage(1)).getViewport({ scale: 1 });
+  let quality = 1;
   const draw = async (canvas) => {
+    const sharpness = quality;
     const page = await doc.getPage(Number(canvas.dataset.page));
     const base = page.getViewport({ scale: 1 });
-    const viewport = page.getViewport({ scale: Math.min(2, width / base.width) * ratio });
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
-    canvas.style.width = `${viewport.width / ratio}px`;
+    const viewport = page.getViewport({ scale: Math.min(2, width / base.width) * ratio * sharpness });
+    // Ayrı tuvale çizilir: eski görüntü yenisi hazır olana kadar kalır.
+    const buffer = el('canvas', { width: viewport.width, height: viewport.height });
+    await page.render({ canvas: buffer, viewport }).promise;
+    if (sharpness !== quality) return;
+    canvas.width = buffer.width;
+    canvas.height = buffer.height;
+    canvas.style.width = `${buffer.width / ratio / sharpness}px`;
     canvas.style.height = 'auto';
-    await page.render({ canvas, viewport }).promise;
+    canvas.getContext('2d').drawImage(buffer, 0, 0);
   };
   // Sayfalar kaydırdıkça çizilir; açılış süresi sayfa sayısından bağımsız kalır.
   const observer = new IntersectionObserver((entries) => {
@@ -193,6 +199,17 @@ async function pdf(ctx) {
   }
   await draw(canvases[0]);
   canvases.slice(1).forEach((canvas) => observer.observe(canvas));
+  let pending;
+  holder.addEventListener('zoomed', (event) => {
+    clearTimeout(pending);
+    pending = setTimeout(() => {
+      const next = Math.max(1, Math.min(3, event.detail));
+      if (next === quality) return;
+      quality = next;
+      canvases.forEach((canvas) => { observer.unobserve(canvas); observer.observe(canvas); });
+    }, 200);
+  });
+  ctx.onCleanup(() => clearTimeout(pending));
   if (doc.numPages > canvases.length) ctx.notice(`İlk ${canvases.length} sayfa gösteriliyor (toplam ${doc.numPages}).`);
 }
 
