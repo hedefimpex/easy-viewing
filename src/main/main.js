@@ -85,7 +85,12 @@ async function sendFile(file, request) {
     headers['content-range'] = `bytes ${start}-${end}/${stat.size}`;
   }
   headers['content-length'] = String(stat.size ? end - start + 1 : 0);
-  const body = stat.size ? Readable.toWeb(fs.createReadStream(file, { start, end })) : null;
+  const stream = stat.size ? fs.createReadStream(file, { start, end }) : null;
+  if (stream && shownAt) {
+    stream.on('end', () => log('dosya okundu'));
+    stream.on('error', (error) => log(`okuma hatası: ${error.code || error.message}`));
+  }
+  const body = stream ? Readable.toWeb(stream) : null;
   return new Response(body, { status, headers });
 }
 
@@ -116,6 +121,9 @@ async function handle(request) {
   const parts = url.pathname.split('/').slice(1).map(decodeURIComponent);
   try {
     if (url.host === 'app') {
+      if (['file', 'transcode', 'converted'].includes(parts[0])) {
+        log(`istek: ${parts[0]} ${request.headers.get('range') || ''}`);
+      }
       if (parts[0] === 'file' || parts[0] === 'transcode') {
         if (!current || Number(parts[1]) !== current.id) return new Response(null, { status: 404 });
         if (parts[0] === 'transcode') return transcode(current.path, parts[2] === 'audio', request);
@@ -132,7 +140,8 @@ async function handle(request) {
       if (asset) return sendFile(asset, request);
     }
     return new Response(null, { status: 404 });
-  } catch {
+  } catch (error) {
+    log(`istek hatası: ${error.code || error.message}`);
     return new Response(null, { status: 404 });
   }
 }
@@ -302,7 +311,20 @@ async function benchmark(dir) {
       });
       preview(path.join(dir, name));
       const ok = await done;
-      console.log(`BENCH ${round} ${name} ${ok ? Number(process.hrtime.bigint() - started) / 1e6 : 'zaman-asimi'}`);
+      const took = ok ? Math.round(Number(process.hrtime.bigint() - started) / 1e6) : 'zaman-asimi';
+      // Sinyal yetmez: içeriğin gerçekten yüklendiği de denetlenir.
+      const state = await win.webContents.executeJavaScript(`(() => {
+        const q = (s) => document.querySelector('#view ' + s);
+        const notice = document.getElementById('notice');
+        const content = q('img') ? 'resim ' + q('img').naturalWidth
+          : q('video') ? 'video ' + q('video').videoWidth + ' hazir=' + q('video').readyState
+          : q('canvas') ? 'tuval ' + q('canvas').width
+          : 'metin ' + document.getElementById('view').innerText.trim().slice(0, 40).replace(/\\s+/g, ' ');
+        return content + (notice.hidden ? '' : ' UYARI: ' + notice.textContent);
+      })()`);
+      const line = `BENCH ${round} ${name} ${took} | ${state}`;
+      console.log(line);
+      if (process.env.EV_BENCH_OUT) fs.appendFileSync(process.env.EV_BENCH_OUT, `${line}\n`);
       hide();
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
