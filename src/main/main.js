@@ -7,7 +7,7 @@ const readline = require('readline');
 const { spawn } = require('child_process');
 const { Readable } = require('stream');
 const files = require('./files');
-const { windowBounds, isRunnable, extensionOf, webAddress, urlFileAddress } = require('./core');
+const { windowBounds, isRunnable, extensionOf, webAddress, urlFileAddress, browserIdentity } = require('./core');
 
 // Windows'un pencere açılış canlandırması önizlemeyi geciktirir.
 app.commandLine.appendSwitch('wm-window-animations-disabled');
@@ -526,6 +526,8 @@ if (!app.requestSingleInstanceLock()) {
       (_details, callback) => callback({ cancel: true }));
     // Web önizlemesinde indirme ve izin istekleri reddedilir.
     const web = session.fromPartition('web');
+    // Bazı siteler "Electron" içeren kimliği desteklenmeyen tarayıcı sayıyor; Chrome olarak tanıtılır.
+    web.setUserAgent(browserIdentity(web.getUserAgent()));
     web.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     web.on('will-download', (event) => event.preventDefault());
     active = createWindow();

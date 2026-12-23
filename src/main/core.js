@@ -90,4 +90,13 @@ function urlFileAddress(content) {
   return line && /^https?:\/\//i.test(line[1]) ? webAddress(line[1]) : null;
 }
 
-module.exports = { webAddress, urlFileAddress, windowBounds, isRunnable, extensionOf, largestJpeg };
+/** Uygulama ve Electron adları çıkarılmış, sıradan Chrome kimliği. */
+function browserIdentity(userAgent) {
+  const known = /^(Mozilla|AppleWebKit|Chrome|Safari)\//;
+  return userAgent
+    .replace(/\(KHTML, like Gecko\)(.*?)(?=Chrome\/)/, '(KHTML, like Gecko) ')
+    .split(' ').filter((part) => !part.includes('/') || known.test(part)).join(' ')
+    .replace(/Chrome\/(\d+)[\d.]*/, 'Chrome/$1.0.0.0');
+}
+
+module.exports = { browserIdentity, webAddress, urlFileAddress, windowBounds, isRunnable, extensionOf, largestJpeg };
