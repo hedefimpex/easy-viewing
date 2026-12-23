@@ -27,11 +27,15 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/Masaüstü deneme"
           node scripts/bench-samples.js "$dir"
-          export EV_BENCH="$(cygpath -w "$dir")" EV_BENCH_OUT="$(cygpath -w "$RUNNER_TEMP/bench.log")" EV_KEEP_OPEN=1
+          export EV_BENCH="$(cygpath -w "$dir")" EV_BENCH_OUT="$(cygpath -w "$RUNNER_TEMP/bench.log")"
           timeout 300 "release/win-unpacked/Easy Viewing.exe" || true
           cat "$RUNNER_TEMP/bench.log"
+          # Odak kaybında kapanma açık: pencere kendiliğinden kapanıyorsa derleme başarısız olur.
+          if grep -q 'acik=false' "$RUNNER_TEMP/bench.log"; then echo '::error::Önizleme kendiliğinden kapandı'; fi
           echo '--- günlük ---'
-          head -80 "$APPDATA/Easy Viewing/gunluk.txt" || head -80 "$APPDATA/easy-viewing/gunluk.txt"
+          head -60 "$APPDATA/easy-viewing/gunluk.txt"
+          ! grep -q 'acik=false' "$RUNNER_TEMP/bench.log"
+          [ "$(grep -c 'acik=true' "$RUNNER_TEMP/bench.log")" -ge 20 ]
       - uses: actions/upload-artifact@v4
         with:
           name: EasyViewing-kurulum

@@ -117,7 +117,8 @@ public static class EasyViewingHelper
 
     static void Focus(IntPtr hwnd, IntPtr control)
     {
-        if (hwnd == IntPtr.Zero) return;
+        // Zaten öndeyse dokunma: yeniden öne getirmek odağı bir an kaybettiriyor.
+        if (hwnd == IntPtr.Zero || (control == IntPtr.Zero && GetForegroundWindow() == hwnd)) return;
         uint pid;
         uint fore = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
         uint target = GetWindowThreadProcessId(hwnd, out pid);

@@ -13,6 +13,8 @@ const { windowBounds, isRunnable, extensionOf } = require('./core');
 app.commandLine.appendSwitch('wm-window-animations-disabled');
 // Windows'ta yeni gösterilen pencere bir süre "örtülü" sayılıp çizilmeyebiliyor.
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+// Bazı ekran kartı sürücülerinde donanımla video çözme GPU sürecini çökertiyor.
+app.commandLine.appendSwitch('disable-accelerated-video-decode');
 
 const ROOT = path.join(__dirname, '..', '..');
 const DIST = path.join(ROOT, 'dist');
@@ -172,9 +174,13 @@ function createWindow() {
 
   // Başka yere tıklandıysa odak orada kalır.
   win.on('focus', () => log('pencere odaklandı'));
+  // Windows açılış sırasında odağı bir an alıp geri verebiliyor; yalnızca kalıcı kayıp kapatır.
   win.on('blur', () => {
     log('pencere odağı kaybetti');
-    if (!process.env.EV_KEEP_OPEN) hide();
+    const id = current?.id;
+    setTimeout(() => {
+      if (!process.env.EV_KEEP_OPEN && current?.id === id && !win.isFocused()) hide();
+    }, 200);
   });
   win.webContents.on('console-message', (event) => {
     if (event.level === 'warning' || event.level === 'error') log(`arayüz ${event.level}: ${event.message.slice(0, 300)}`);
@@ -322,7 +328,8 @@ async function benchmark(dir) {
           : 'metin ' + document.getElementById('view').innerText.trim().slice(0, 40).replace(/\\s+/g, ' ');
         return content + (notice.hidden ? '' : ' UYARI: ' + notice.textContent);
       })()`);
-      const line = `BENCH ${round} ${name} ${took} | ${state}`;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const line = `BENCH ${round} ${name} ${took} acik=${win.isVisible()} | ${state}`;
       console.log(line);
       if (process.env.EV_BENCH_OUT) fs.appendFileSync(process.env.EV_BENCH_OUT, `${line}\n`);
       hide();

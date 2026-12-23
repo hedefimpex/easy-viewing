@@ -33,8 +33,14 @@ try {
     $form = New-Object System.Windows.Forms.Form
     $form.TopMost = $true
     $form.Show()
+    $form.Activate()
+    foreach ($i in 1..50) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
+    $script:lost = 0
+    $form.add_Deactivate({ $script:lost++ })
     $helper.StandardInput.WriteLine("OPEN $($form.Handle.ToInt64())")
     foreach ($i in 1..50) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
+    if ($script:lost -ne 0) { throw "Önizleme açılırken odak $script:lost kez kayboldu" }
+    'OK odak'
     Press 0x20; Wait-Line 'KEY close'
     Press 0x1B; Wait-Line 'KEY close'
     Press 0x4F; Wait-Line 'KEY open'
