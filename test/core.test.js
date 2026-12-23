@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
-const { windowBounds, isRunnable, largestJpeg, urlFileAddress, webAddress, browserIdentity } = require('../src/main/core');
+const { windowBounds, isRunnable, largestJpeg, urlFileAddress, webAddress, browserIdentity, appModeBrowser } = require('../src/main/core');
 const files = require('../src/main/files');
 
 const area = { x: 0, y: 0, width: 1920, height: 1040 };
@@ -57,4 +57,10 @@ test('web önizlemesi sıradan Chrome olarak tanıtılır', () => {
   const electron = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Easy Viewing/1.0.0 Chrome/146.0.7680.80 Electron/45.8.2 Safari/537.36';
   assert.strictEqual(browserIdentity(electron),
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36');
+});
+
+test('uygulama penceresi açabilen tarayıcılar', () => {
+  assert.ok(appModeBrowser('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'));
+  assert.ok(appModeBrowser('C:\\x\\msedge.exe'));
+  assert.strictEqual(appModeBrowser('C:\\Program Files\\Mozilla Firefox\\firefox.exe'), null);
 });

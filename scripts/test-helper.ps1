@@ -44,6 +44,32 @@ try {
     Press 0x20; Wait-Line 'KEY close'
     Press 0x1B; Wait-Line 'KEY close'
     Press 0x4F; Wait-Line 'KEY open'
+
+    # Tarayıcı penceresi: açılır, çubuğun altına yerleşir, tuşlar yakalanır, kapatılır.
+    Add-Type -Namespace Test -Name Win -MemberDefinition @'
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool IsWindow(System.IntPtr hwnd);
+[DllImport("user32.dll")] public static extern int GetWindowLong(System.IntPtr hwnd, int index);
+'@
+    $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    function B64([string]$text) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) }
+    $edgeArguments = "--no-first-run --user-data-dir=`"$env:TEMP\ev-edge`" --app=data:text/html,deneme"
+    $bar = $form.Handle.ToInt64()
+    $form.Height = 40
+    $helper.StandardInput.WriteLine("WEB $bar $(B64 $edge) $(B64 $edgeArguments) 100 100 800 600")
+    Wait-Line "WEBOK $bar"
+    foreach ($i in 1..150) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
+    $page = [Test.Win]::GetForegroundWindow()
+    if ($page -eq $form.Handle) { throw 'Tarayıcı penceresi öne gelmedi' }
+    if (([Test.Win]::GetWindowLong($page, -20) -band 8) -eq 0) { throw 'Tarayıcı penceresi üstte değil' }
+    'OK tarayıcı üstte'
+    "pencere: çubuk $($form.Left),$($form.Top) $($form.Width)x$($form.Height)"
+    Press 0x20; Wait-Line 'KEY close'
+    $helper.StandardInput.WriteLine("UNWEB $bar")
+    foreach ($i in 1..150) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
+    if ([Test.Win]::IsWindow($page)) { throw 'Tarayıcı penceresi kapanmadı' }
+    'OK tarayıcı kapandı'
 } finally {
     $helper.Kill()
 }

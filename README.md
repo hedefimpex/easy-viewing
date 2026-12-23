@@ -23,10 +23,12 @@ Uygulama tepside çalışır; tepsi menüsünden Windows ile başlatma ve boyut 
 
 ## Web kısayolları
 
-`.url` (ve hedefi web adresi olan `.lnk`) dosyalarında sayfa önizleme penceresinde açılır;
-**O** aynı adresi varsayılan tarayıcıda açar. Sayfa, uygulamanın içindeki Chromium ile ve ayrı
-bir oturumda gösterilir (tarayıcınızdaki oturum açma bilgileri kullanılmaz). Önizleme o siteye
-bağlanır.
+`.url` (ve hedefi web adresi olan `.lnk`) dosyalarında sayfa, varsayılan tarayıcının adres
+çubuksuz bir penceresinde açılır (Chrome, Edge, Brave, Vivaldi, Opera); böylece oturumlar ve
+kopya korumalı videolar çalışır. Pin ve kapatma düğmeleri pencerenin üstündeki çubuktadır.
+Önizleme pinli değilken **Boşluk**, **Esc** ve **O** uygulamaya aittir; sayfada yazı yazmak için
+önce pinleyin. Varsayılan tarayıcı bunlardan biri değilse (ör. Firefox) sayfa uygulamanın kendi
+motoruyla gösterilir.
 
 ## Kurulum
 

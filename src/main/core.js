@@ -99,4 +99,10 @@ function browserIdentity(userAgent) {
     .replace(/Chrome\/(\d+)[\d.]*/, 'Chrome/$1.0.0.0');
 }
 
-module.exports = { browserIdentity, webAddress, urlFileAddress, windowBounds, isRunnable, extensionOf, largestJpeg };
+/** Adres çubuksuz "uygulama penceresi" açabilen (Chromium tabanlı) tarayıcıysa yolu, değilse null. */
+function appModeBrowser(exe) {
+  const name = String(exe || '').split(/[\\/]/).pop().toLowerCase();
+  return /^(chrome|msedge|brave|vivaldi|opera|launcher|browser)\.exe$/.test(name) ? exe : null;
+}
+
+module.exports = { appModeBrowser, browserIdentity, webAddress, urlFileAddress, windowBounds, isRunnable, extensionOf, largestJpeg };
